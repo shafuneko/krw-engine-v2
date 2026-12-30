@@ -71,7 +71,8 @@ struct KRWProcessRow: Identifiable, Equatable {
     }
     var hasBundleInfo: Bool { !bundleIdentifier.isEmpty || !displayName.isEmpty }
     var displayTitle: String {
-        if !displayName.isEmpty && !bundleIdentifier.isEmpty {
+        if !displayName.isEmpty && !bundleIdentifier.isEmpty &&
+            displayName.caseInsensitiveCompare(bundleIdentifier) != .orderedSame {
             return "\(displayName) — \(bundleIdentifier)"
         }
         if !displayName.isEmpty { return displayName }

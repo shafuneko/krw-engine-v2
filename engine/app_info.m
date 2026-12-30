@@ -141,7 +141,11 @@ static void KREAppInfoBuildCacheLocked(void) {
                     for (NSString *prefixPath in @[bundlePath ?: @"",
                                                     containerPath ?: @""]) {
                         NSString *normPrefix = KREAppNormalizePath(prefixPath);
-                        if (normPrefix.length) {
+                        BOOL specificPrefix =
+                            [normPrefix containsString:@".app"] ||
+                            [normPrefix containsString:@"Bundle/Application"] ||
+                            [normPrefix containsString:@"/Containers/"];
+                        if (normPrefix.length && specificPrefix) {
                             [containers addObject:@{
                                 @"prefix": normPrefix,
                                 @"info": info,
