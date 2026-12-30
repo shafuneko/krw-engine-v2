@@ -292,10 +292,11 @@ BOOL KRERunExploit(KRELogBlock log, KREProgressBlock progress) {
     const RCDemoLayout *layout = RCDemoCurrentLayout();
     NSString *targetName = target == RCDemoTargetDuo ? @"duo" : @"legacy";
     log([NSString stringWithFormat:
-        @"layout resolved: target=%@ kernel_va_bits=%u proc_names=%u p_comm=0x%x p_name=0x%x p_uid=0x%x p_gid=0x%x remote_lock=0x%llx",
+        @"layout resolved: target=%@ kernel_va_bits=%u proc_names=%u p_comm=0x%x p_name=0x%x p_uid=0x%x p_gid=0x%x p_ppid=0x%x remote_lock=0x%llx",
         targetName, layout->kernel_va_bits, layout->proc_name_count,
         layout->proc_comm_offset, layout->proc_name_offset,
         layout->proc_uid_offset, layout->proc_gid_offset,
+        layout->proc_ppid_offset,
         layout->tro_lock_return]);
 
     KRESetWriteAccess(NO);

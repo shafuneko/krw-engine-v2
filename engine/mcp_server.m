@@ -502,9 +502,9 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Exploit stage/status, kernel base/slide, carrier, attached process, write mode, scan state, and MCP info.",
             @{}, @[]),
         KREMCPTool(@"list_processes",
-            @"List running processes via kernel R/W allproc walk (kernel_task is excluded). Each entry has pid, name, uid, gid, kaddr, path, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, kaddr, or path.",
+            @"List running processes via kernel R/W allproc walk (kernel_task is excluded). Each entry has pid, name, uid, gid, ppid, kaddr, path, pathSource, bundleIdentifier, displayName, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, ppid, kaddr, path, bundle identifier, or display name.",
             @{@"search": @{@"type": @"string",
-                  @"description": @"Optional substring filter (name, pid, uid, gid, kaddr, or path)"}},
+                  @"description": @"Optional substring filter (name, pid, uid, gid, ppid, kaddr, path, bundle id, or display name)"}},
             @[]),
         KREMCPTool(@"attach",
             @"Attach to a process by pid or name. Memory/scan tools then default to it.",
@@ -670,8 +670,12 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
                 @"name": process[@"name"] ?: @"?",
                 @"uid": process[@"uid"] ?: @0,
                 @"gid": process[@"gid"] ?: @0,
+                @"ppid": process[@"ppid"] ?: @0,
                 @"kaddr": process[@"proc"] ?: @"0x0",
                 @"path": process[@"path"] ?: @"",
+                @"pathSource": process[@"pathSource"] ?: @"",
+                @"bundleIdentifier": process[@"bundleIdentifier"] ?: @"",
+                @"displayName": process[@"displayName"] ?: @"",
                 @"nameSource": process[@"nameSource"] ?: @"unknown",
             }];
         }
@@ -745,7 +749,10 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
         NSString *foundName = match[@"name"] ?: @"?";
         NSNumber *foundUID = match[@"uid"] ?: @0;
         NSNumber *foundGID = match[@"gid"] ?: @0;
+        NSNumber *foundPPID = match[@"ppid"] ?: @0;
         NSString *foundPath = match[@"path"] ?: @"";
+        NSString *foundBundleID = match[@"bundleIdentifier"] ?: @"";
+        NSString *foundDisplayName = match[@"displayName"] ?: @"";
         NSString *foundKaddrText = match[@"proc"] ?: @"0x0";
         uint64_t foundKaddr = 0;
         KREParseHexUInt64(foundKaddrText, &foundKaddr);
@@ -760,8 +767,11 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             @"name": foundName,
             @"uid": foundUID,
             @"gid": foundGID,
+            @"ppid": foundPPID,
             @"kaddr": foundKaddrText,
             @"path": foundPath,
+            @"bundleIdentifier": foundBundleID,
+            @"displayName": foundDisplayName,
         }, NO);
     }
     if ([toolName isEqualToString:@"list_regions"]) {

@@ -1626,8 +1626,11 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
                 @"name": name,
                 @"uid": process[@"uid"] ?: @0,
                 @"gid": process[@"gid"] ?: @0,
+                @"ppid": process[@"ppid"] ?: @0,
                 @"kaddr": process[@"proc"] ?: @"0x0",
                 @"path": process[@"path"] ?: @"",
+                @"bundleIdentifier": process[@"bundleIdentifier"] ?: @"",
+                @"displayName": process[@"displayName"] ?: @"",
             }];
         }
         return rows;

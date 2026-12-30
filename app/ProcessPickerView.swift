@@ -1,147 +1,170 @@
 import SwiftUI
 
-enum ProcessPickerMode {
-    case manual
-    case autoAttach([KRWProcessRow])
-}
-
 struct ProcessPickerView: View {
     @ObservedObject var model: EngineModel
-    let mode: ProcessPickerMode
-    var onFinish: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
 
-    private var isAuto: Bool {
-        if case .autoAttach = mode { return true }
-        return false
-    }
-
-    private var candidates: [KRWProcessRow] {
-        switch mode {
-        case .manual:
-            return model.processes
-        case .autoAttach(let rows):
-            return rows
-        }
-    }
-
     private var filtered: [KRWProcessRow] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query.isEmpty { return candidates }
-        return candidates.filter {
-            $0.name.localizedCaseInsensitiveContains(query) ||
-                String($0.pid).contains(query) ||
-                String($0.uid).contains(query) ||
-                String($0.gid).contains(query) ||
-                $0.kaddrHex.localizedCaseInsensitiveContains(query) ||
-                $0.path.localizedCaseInsensitiveContains(query)
+        if query.isEmpty { return model.processes }
+        return model.processes.filter { row in
+            row.name.localizedCaseInsensitiveContains(query) ||
+                row.displayName.localizedCaseInsensitiveContains(query) ||
+                row.bundleIdentifier.localizedCaseInsensitiveContains(query) ||
+                row.path.localizedCaseInsensitiveContains(query) ||
+                row.kaddrHex.localizedCaseInsensitiveContains(query) ||
+                row.nameSource.localizedCaseInsensitiveContains(query) ||
+                String(row.pid).contains(query) ||
+                String(row.ppid).contains(query) ||
+                String(row.uid).contains(query) ||
+                String(row.gid).contains(query)
         }
+    }
+
+    private var appCount: Int {
+        model.processes.filter { $0.hasBundleInfo }.count
     }
 
     var body: some View {
         List {
-            if isAuto {
+            if !model.ready {
                 Section {
-                    Text("Multiple candidate processes were found. Choose the target for this session, or cancel and select later in Settings. Each row shows pid, uid, gid, and kernel proc address.")
+                    Text("Run Exploit first. The process list is read through kernel R/W.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
-            }
-            if !isAuto {
-                if !model.ready {
-                    Section {
-                        Text("Run Exploit first. The process list is read through kernel R/W.")
+            } else if model.processes.isEmpty && model.processError.isEmpty {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading processes…")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
-                } else if model.processes.isEmpty && model.processError.isEmpty {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Loading processes…")
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
-                        }
-                    }
                 }
-                if model.ready && !model.processError.isEmpty {
-                    Section {
-                        Text(model.processError)
-                            .font(.footnote)
-                            .foregroundColor(KRWTheme.danger)
-                    }
-                }
-            }
-            if filtered.isEmpty && !isAuto && model.ready && model.processError.isEmpty {
+            } else if !model.processError.isEmpty {
                 Section {
-                    Text("No matching process")
+                    Text(model.processError)
                         .font(.footnote)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(KRWTheme.danger)
                 }
             }
-            ForEach(filtered) { row in
-                Button {
-                    select(row)
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(row.name)
-                                .font(.subheadline)
-                            Text(row.credentialsLabel)
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            Text(row.kaddrHex)
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundColor(.secondary)
-                            if !row.path.isEmpty {
-                                Text(row.path)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                        }
-                        Spacer()
-                        if row.pid == model.attachedPid {
-                            Image(systemName: "checkmark")
-                                .foregroundColor(KRWTheme.success)
-                        }
+            if model.ready && !model.processes.isEmpty {
+                Section {
+                    if filtered.isEmpty {
+                        Text("No matching process")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                     }
-                    .contentShape(Rectangle())
+                    ForEach(filtered) { row in
+                        processRow(row)
+                    }
+                } header: {
+                    Text("\(model.processes.count) processes · \(appCount) identified apps")
+                } footer: {
+                    Text("KRW Engine never attaches automatically. Tap a row to attach; the last selection is only highlighted for convenience.")
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(.primary)
             }
         }
-        .searchable(text: $search, prompt: "Filter by name, pid, uid, gid, kaddr, or path")
-        .navigationTitle(isAuto ? "Choose Target Process" : "Processes")
+        .searchable(text: $search, prompt: "Search name, app, bundle id, path, pid, uid")
+        .navigationTitle("Select Target Process")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                if isAuto {
-                    Button("Cancel") {
-                        onFinish?()
-                        dismiss()
-                    }
-                } else {
-                    Button("Refresh") {
-                        model.loadProcesses()
-                    }
-                    .disabled(!model.ready)
+                Button("Refresh") {
+                    model.loadProcesses()
                 }
+                .disabled(!model.ready)
             }
         }
         .onAppear {
-            if !isAuto, model.ready {
+            if model.ready {
                 model.loadProcesses()
             }
         }
     }
 
-    private func select(_ row: KRWProcessRow) {
-        model.selectProcess(row)
-        onFinish?()
-        dismiss()
+    private func isLastSelection(_ row: KRWProcessRow) -> Bool {
+        if model.lastAttachPid > 0 && row.pid == model.lastAttachPid { return true }
+        if !model.lastAttachName.isEmpty &&
+            row.name.caseInsensitiveCompare(model.lastAttachName) == .orderedSame {
+            return true
+        }
+        return false
+    }
+
+    private func badgeTitle(_ row: KRWProcessRow) -> String {
+        if row.hasBundleInfo { return "APP" }
+        if row.uid == 0 { return "SYS" }
+        return "USER"
+    }
+
+    private func badgeColor(_ row: KRWProcessRow) -> Color {
+        if row.hasBundleInfo { return KRWTheme.accent }
+        if row.uid == 0 { return .secondary }
+        return KRWTheme.warning
+    }
+
+    @ViewBuilder
+    private func processRow(_ row: KRWProcessRow) -> some View {
+        Button {
+            model.selectProcess(row)
+            dismiss()
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(row.hasBundleInfo ? row.displayTitle : row.name)
+                            .font(.subheadline.weight(row.hasBundleInfo ? .semibold : .regular))
+                            .lineLimit(2)
+                        Text(badgeTitle(row))
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .foregroundColor(badgeColor(row))
+                            .background(badgeColor(row).opacity(0.16))
+                            .clipShape(Capsule())
+                        if isLastSelection(row) {
+                            Text("Last")
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .foregroundColor(KRWTheme.success)
+                                .background(KRWTheme.success.opacity(0.16))
+                                .clipShape(Capsule())
+                        }
+                    }
+                    if row.hasBundleInfo {
+                        Text("\(row.name) · \(row.credentialsLabel)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Text(row.credentialsLabel)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    if !row.path.isEmpty {
+                        Text(row.path)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Text(row.pathSource.isEmpty ? "kaddr \(row.kaddrHex)" :
+                            "kaddr \(row.kaddrHex) · path:\(row.pathSource)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 4)
+                if row.pid == model.attachedPid {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(KRWTheme.success)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(.primary)
     }
 }

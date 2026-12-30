@@ -36,16 +36,6 @@ struct HomeView: View {
                         .accessibilityLabel("Settings")
                     }
                 }
-                .sheet(item: $model.autoAttachPrompt) { prompt in
-                    NavigationStack {
-                        ProcessPickerView(
-                            model: model,
-                            mode: .autoAttach(prompt.candidates),
-                            onFinish: { model.autoAttachPrompt = nil }
-                        )
-                    }
-                    .preferredColorScheme(.dark)
-                }
             }
         }
         .preferredColorScheme(.dark)
@@ -265,13 +255,19 @@ struct HomeView: View {
                     }
                 }
                 NavigationLink {
-                    ProcessPickerView(model: model, mode: .manual)
+                    ProcessPickerView(model: model)
                 } label: {
-                    Text("Change")
+                    Text(model.attachedPid > 0 ? "Change" : "Select")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(KRWTheme.accent)
                 }
                 .accessibilityLabel("Change target process")
+            }
+            if model.attachedPid == 0 {
+                Text("No process is auto-selected. Choose the target manually from the process list.")
+                    .font(.caption2)
+                    .foregroundColor(KRWTheme.warning)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             statusRow("Keep-alive", model.keepAliveStatus,
                       valueColor: keepAliveColor)

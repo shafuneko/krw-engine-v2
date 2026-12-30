@@ -1,5 +1,6 @@
 #import "engine_process.h"
 
+#import "app_info.h"
 #import "demo_target.h"
 #import "engine_log.h"
 #import "krw.h"
@@ -23,12 +24,34 @@ static const uint64_t kKREUcredUIDOffset = 0x18;
 static const uint64_t kKREUcredGIDOffset = 0x28;
 static const uint64_t kKREProcPUIDOffset = 0x28;
 static const uint64_t kKREProcPGIDOffset = 0x2c;
+static const uint64_t kKREProcPPIDFallbackOffset = 0x20;
+// iOS 27 / 24B156 verified offsets (iPhone18,3 profile):
+// proc.p_textvp = 0x538, vnode.v_name = 0xb8 (char *), vnode.v_parent = 0xc0.
+static const uint64_t kKREProcTextvpOffset = 0x538;
+static const uint64_t kKREVnodeNameOffset = 0xB8;
+static const uint64_t kKREVnodeParentOffset = 0xC0;
+static const NSUInteger kKREVnodeMaxDepth = 64;
+static const NSUInteger kKREVnodeNameCapacity = 256;
+static const NSUInteger kKREPathMaxBytes = 1024;
 
 static const NSUInteger kKREProcessMaxResults = 2048;
 static const uint32_t kKREProcessMaxWalk = 16384;
 static const uint32_t kKREProcessMaxPid = 99999;
+static const NSTimeInterval kKREProcMetaCacheSeconds = 20.0;
 
 static NSString *gKREProcessSource = @"none";
+static NSRecursiveLock *gKREProcMetaLock = nil;
+static NSMutableDictionary<NSString *, NSDictionary *> *gKREProcMetaCache = nil;
+
+static NSRecursiveLock *KREProcMetaLock(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gKREProcMetaLock = [NSRecursiveLock new];
+        gKREProcMetaLock.name = @"KRWEngine.proc-meta";
+        gKREProcMetaCache = [NSMutableDictionary dictionary];
+    });
+    return gKREProcMetaLock;
+}
 
 static uint64_t KREProcCanonicalize(uint64_t raw, uint32_t bits) {
     if (bits != 39 && bits != 42) return 0;
@@ -66,6 +89,127 @@ static BOOL KREProcReadPointer(uint64_t address, uint32_t bits,
     if (!KREProcIsKernelPointer(resolved, bits)) return NO;
     *value = resolved;
     return YES;
+}
+
+static BOOL KREProcIsMappingPointerValue(uint64_t value, uint32_t bits) {
+    if (!value || value == UINT64_MAX) return NO;
+    if (bits == 42 && (value >> 40) == 0xfffffdULL) return YES;
+    return KREProcIsKernelPointer(value, bits);
+}
+
+/// Resolves a raw pointer field that may be PAC-signed, MTE-tagged, or an
+/// aperture alias (0xfffffd...) into an address usable with krw_kreadbuf.
+static BOOL KREProcMappingPointerForRaw(uint64_t raw, uint32_t bits,
+                                        uint64_t *resolved) {
+    if (!raw || raw == UINT64_MAX) return NO;
+    uint64_t value = raw;
+    if (bits == 42 && (raw >> 40) == 0xfffffdULL) {
+        value = raw;
+    } else {
+        value = KREProcPointerForAccess(raw, bits);
+    }
+    if (!KREProcIsMappingPointerValue(value, bits)) return NO;
+    if (resolved) *resolved = value;
+    return YES;
+}
+
+static BOOL KREProcReadKernelCString(uint64_t pointer, uint32_t bits,
+                                     char *output, size_t capacity) {
+    if (!output || capacity < 2) return NO;
+    uint64_t resolved = 0;
+    if (!KREProcMappingPointerForRaw(pointer, bits, &resolved)) return NO;
+    uint8_t buffer[64];
+    size_t done = 0;
+    while (done < capacity) {
+        size_t chunk = MIN(sizeof(buffer), capacity - done);
+        if (krw_kreadbuf(resolved + done, buffer, chunk) != KRWStatusOK) {
+            return NO;
+        }
+        for (size_t i = 0; i < chunk; ++i) {
+            if (buffer[i] == 0) {
+                output[done + i] = '\0';
+                return (done + i) > 0;
+            }
+            output[done + i] = (char)buffer[i];
+        }
+        done += chunk;
+    }
+    output[capacity - 1] = '\0';
+    return NO;
+}
+
+/// Walks proc.p_textvp -> vnode.v_parent and joins vnode.v_name components.
+/// Used when libproc proc_pidpath is unavailable (other apps/daemons).
+static NSString *KREProcPathFromVnodeChain(const RCDemoLayout *layout,
+                                           uint64_t proc) {
+    const uint32_t bits = layout->kernel_va_bits;
+    uint64_t rawText = 0;
+    if (!KREProcRead64(proc + kKREProcTextvpOffset, &rawText)) return nil;
+    uint64_t vnode = 0;
+    if (!KREProcMappingPointerForRaw(rawText, bits, &vnode)) return nil;
+
+    NSMutableArray<NSString *> *components = [NSMutableArray array];
+    uint64_t visited[kKREVnodeMaxDepth] = {0};
+    NSUInteger visitedCount = 0;
+    NSUInteger pathBytes = 1;
+    BOOL reachedRoot = NO;
+    for (NSUInteger depth = 0; depth < kKREVnodeMaxDepth; ++depth) {
+        if (!KREProcIsMappingPointerValue(vnode, bits)) return nil;
+        for (NSUInteger i = 0; i < visitedCount; ++i) {
+            if (visited[i] == vnode) return nil;
+        }
+        if (visitedCount < kKREVnodeMaxDepth) visited[visitedCount++] = vnode;
+
+        uint64_t rawParent = 0;
+        if (!KREProcRead64(vnode + kKREVnodeParentOffset, &rawParent)) return nil;
+        if (rawParent == 0) {
+            reachedRoot = YES;
+            break;
+        }
+        uint64_t parent = 0;
+        if (!KREProcMappingPointerForRaw(rawParent, bits, &parent)) return nil;
+        if (parent == vnode) {
+            reachedRoot = YES;
+            break;
+        }
+
+        uint64_t rawName = 0;
+        if (!KREProcRead64(vnode + kKREVnodeNameOffset, &rawName)) return nil;
+        char nameBuffer[kKREVnodeNameCapacity];
+        if (!KREProcReadKernelCString(rawName, bits, nameBuffer,
+                                      sizeof(nameBuffer))) {
+            return nil;
+        }
+        NSString *component = [NSString stringWithUTF8String:nameBuffer];
+        if (!component.length || [component containsString:@"/"]) return nil;
+        if (![component isEqualToString:@"."] && ![component isEqualToString:@"/"]) {
+            NSUInteger bytes = [component lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            if (pathBytes + bytes + 1 > kKREPathMaxBytes) return nil;
+            pathBytes += bytes + 1;
+            [components addObject:component];
+        }
+        vnode = parent;
+    }
+    if (!reachedRoot || components.count == 0) return nil;
+    NSArray<NSString *> *reversed =
+        [[components reverseObjectEnumerator] allObjects];
+    NSString *path = [@"/" stringByAppendingString:
+        [reversed componentsJoinedByString:@"/"]];
+    return path.length > 1 ? path : nil;
+}
+
+static uint32_t KREProcReadPPID(const RCDemoLayout *layout, uint64_t proc) {
+    uint32_t ppid = 0;
+    if (layout->proc_ppid_offset != 0 &&
+        krw_kreadbuf(proc + layout->proc_ppid_offset, &ppid, sizeof(ppid)) ==
+            KRWStatusOK) {
+        return ppid <= kKREProcessMaxPid ? ppid : 0;
+    }
+    if (krw_kreadbuf(proc + kKREProcPPIDFallbackOffset, &ppid,
+                     sizeof(ppid)) == KRWStatusOK) {
+        return ppid <= kKREProcessMaxPid ? ppid : 0;
+    }
+    return 0;
 }
 
 // Reads and validates one candidate name field. p_comm is a 17-byte
@@ -169,20 +313,67 @@ static NSDictionary<NSString *, id> *KREProcEntry(const RCDemoLayout *layout,
     if (!name.length) return nil;
     uint32_t uid = 0, gid = 0;
     KREProcReadCredentials(layout, proc, &uid, &gid);
-    char pathBuffer[4096] = {0};
-    NSString *path = @"";
-    if (proc_pidpath((pid_t)pid, pathBuffer, sizeof(pathBuffer)) > 0) {
-        pathBuffer[sizeof(pathBuffer) - 1] = 0;
-        NSString *resolved = [NSString stringWithUTF8String:pathBuffer];
-        if (resolved.length) path = resolved;
+    uint32_t ppid = KREProcReadPPID(layout, proc);
+    NSString *metaKey = [NSString stringWithFormat:@"%llu:%u", proc, pid];
+    NSDictionary *meta = nil;
+    NSRecursiveLock *metaLock = KREProcMetaLock();
+    [metaLock lock];
+    NSDictionary *cached = gKREProcMetaCache[metaKey];
+    if (cached &&
+        [[NSDate date] timeIntervalSince1970] -
+            [cached[@"stamp"] doubleValue] < kKREProcMetaCacheSeconds) {
+        meta = cached;
     }
+    [metaLock unlock];
+    if (!meta) {
+        NSString *path = @"";
+        NSString *pathSource = @"";
+        char pathBuffer[4096] = {0};
+        if (proc_pidpath((pid_t)pid, pathBuffer, sizeof(pathBuffer)) > 0) {
+            pathBuffer[sizeof(pathBuffer) - 1] = 0;
+            NSString *resolved = [NSString stringWithUTF8String:pathBuffer];
+            if (resolved.length) {
+                path = resolved;
+                pathSource = @"libproc";
+            }
+        }
+        if (!path.length) {
+            NSString *vnodePath = KREProcPathFromVnodeChain(layout, proc);
+            if (vnodePath.length) {
+                path = vnodePath;
+                pathSource = @"vnode";
+            }
+        }
+        NSDictionary<NSString *, NSString *> *appInfo =
+            KREAppInfoLookup(path.length ? path : nil, name);
+        NSMutableDictionary *fresh = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"path": path,
+            @"pathSource": pathSource,
+            @"bundleIdentifier": appInfo[@"bundleIdentifier"] ?: @"",
+            @"displayName": appInfo[@"displayName"] ?: @"",
+            @"stamp": @([[NSDate date] timeIntervalSince1970]),
+        }];
+        meta = [fresh copy];
+        [metaLock lock];
+        if (gKREProcMetaCache.count > 4096) [gKREProcMetaCache removeAllObjects];
+        gKREProcMetaCache[metaKey] = meta;
+        [metaLock unlock];
+    }
+    NSString *path = meta[@"path"] ?: @"";
+    NSString *pathSource = meta[@"pathSource"] ?: @"";
+    NSString *bundleIdentifier = meta[@"bundleIdentifier"] ?: @"";
+    NSString *displayName = meta[@"displayName"] ?: @"";
     return @{
         @"pid": @(pid),
         @"name": name,
         @"uid": @(uid),
         @"gid": @(gid),
+        @"ppid": @(ppid),
         @"proc": [NSString stringWithFormat:@"0x%llx", proc],
         @"path": path,
+        @"pathSource": pathSource,
+        @"bundleIdentifier": bundleIdentifier,
+        @"displayName": displayName,
         @"nameSource": nameSource ?: @"unknown",
     };
 }
@@ -340,9 +531,18 @@ KREFilterAndSortProcesses(NSArray<NSDictionary<NSString *, id> *> *list,
         BOOL matches = kreproc_matches_search(name.UTF8String, pid, uid, gid,
                                               kaddr, searchText) != 0;
         if (!matches && trimmed.length) {
-            NSString *path = entry[@"path"];
-            if ([path isKindOfClass:NSString.class] && path.length) {
-                matches = [path localizedCaseInsensitiveContainsString:trimmed];
+            for (NSString *key in @[@"path", @"pathSource", @"bundleIdentifier",
+                                    @"displayName", @"ppid"]) {
+                id value = entry[key];
+                if ([value isKindOfClass:NSNumber.class]) {
+                    value = [value stringValue];
+                }
+                if ([value isKindOfClass:NSString.class] &&
+                    [(NSString *)value length] &&
+                    [(NSString *)value localizedCaseInsensitiveContainsString:trimmed]) {
+                    matches = YES;
+                    break;
+                }
             }
         }
         if (!matches) {
@@ -411,10 +611,20 @@ KRESnapshotProcessesMatching(NSString *search, NSString **error) {
     }
     NSArray<NSDictionary<NSString *, id> *> *result =
         KREFilterAndSortProcesses(unique, search) ?: @[];
-    KRELogFormat(@"[process] source=%@ raw=%lu unique=%lu duplicates=%lu invalid=%lu shown=%lu search=%@",
+    NSUInteger libprocPaths = 0, vnodePaths = 0, noPaths = 0, identifiedApps = 0;
+    for (NSDictionary<NSString *, id> *entry in result) {
+        NSString *pathSource = entry[@"pathSource"];
+        if ([pathSource isEqualToString:@"libproc"]) libprocPaths++;
+        else if ([pathSource isEqualToString:@"vnode"]) vnodePaths++;
+        else noPaths++;
+        if ([entry[@"bundleIdentifier"] length]) identifiedApps++;
+    }
+    KRELogFormat(@"[process] source=%@ raw=%lu unique=%lu duplicates=%lu invalid=%lu shown=%lu paths(libproc=%lu vnode=%lu none=%lu) apps=%lu search=%@",
         gKREProcessSource, (unsigned long)raw.count,
         (unsigned long)unique.count, (unsigned long)duplicates,
         (unsigned long)invalid, (unsigned long)result.count,
+        (unsigned long)libprocPaths, (unsigned long)vnodePaths,
+        (unsigned long)noPaths, (unsigned long)identifiedApps,
         [search isKindOfClass:NSString.class] && search.length ? search : @"-");
     return result;
 }

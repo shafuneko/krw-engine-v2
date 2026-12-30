@@ -56,12 +56,28 @@ struct KRWProcessRow: Identifiable, Equatable {
     let name: String
     let uid: UInt32
     let gid: UInt32
+    let ppid: UInt32
     let kaddr: UInt64
     let path: String
+    let pathSource: String
+    let bundleIdentifier: String
+    let displayName: String
     let nameSource: String
     var id: Int32 { pid }
     var kaddrHex: String { "0x" + String(kaddr, radix: 16) }
-    var credentialsLabel: String { "pid \(pid) · uid \(uid) · gid \(gid)" }
+    var credentialsLabel: String {
+        ppid > 0 ? "pid \(pid) · ppid \(ppid) · uid \(uid) · gid \(gid)"
+                 : "pid \(pid) · uid \(uid) · gid \(gid)"
+    }
+    var hasBundleInfo: Bool { !bundleIdentifier.isEmpty || !displayName.isEmpty }
+    var displayTitle: String {
+        if !displayName.isEmpty && !bundleIdentifier.isEmpty {
+            return "\(displayName) — \(bundleIdentifier)"
+        }
+        if !displayName.isEmpty { return displayName }
+        if !bundleIdentifier.isEmpty { return bundleIdentifier }
+        return name
+    }
 }
 
 struct KRWScriptRow: Identifiable, Equatable {
@@ -69,18 +85,6 @@ struct KRWScriptRow: Identifiable, Equatable {
     let size: UInt64
     let modified: Date
     var id: String { name }
-}
-
-struct AutoAttachPrompt: Identifiable {
-    let id = UUID()
-    let candidates: [KRWProcessRow]
-}
-
-private enum AutoAttachDecision {
-    case none
-    case attach(KRWProcessRow)
-    case prompt([KRWProcessRow])
-    case error(String)
 }
 
 final class EngineModel: ObservableObject {
@@ -108,10 +112,10 @@ final class EngineModel: ObservableObject {
 
     // MARK: Target process
 
-    @Published var autoAttachEnabled = true
     @Published var processes: [KRWProcessRow] = []
     @Published var processError = ""
-    @Published var autoAttachPrompt: AutoAttachPrompt?
+    @Published private(set) var lastAttachPid: Int32 = 0
+    @Published private(set) var lastAttachName = ""
 
     // MARK: Memory write gate
 
@@ -193,9 +197,8 @@ final class EngineModel: ObservableObject {
         deviceSummary = KREDeviceSummary()
         exploitSummary = KREExploitSummary()
 
-        if defaults.object(forKey: "KRWAutoAttach") != nil {
-            autoAttachEnabled = defaults.bool(forKey: "KRWAutoAttach")
-        }
+        lastAttachPid = Int32(defaults.integer(forKey: "KRWLastAttachPid"))
+        lastAttachName = defaults.string(forKey: "KRWLastAttachName") ?? ""
         if defaults.object(forKey: "KRWKeepAlive") != nil {
             keepAliveEnabled = defaults.bool(forKey: "KRWKeepAlive")
         }
@@ -341,8 +344,6 @@ final class EngineModel: ObservableObject {
                     }
                 }
             })
-            let decision: AutoAttachDecision = ok
-                ? EngineModel.performAutoAttachDecision() : AutoAttachDecision.none
             let failure = KREExploitFailureText() as String
             let summary = KREExploitSummary() as String
             let device = KREDeviceSummary() as String
@@ -374,7 +375,7 @@ final class EngineModel: ObservableObject {
                         self.stopExploit()
                         return
                     }
-                    self.applyAutoAttach(decision)
+                    KRELogWrite("[target] no automatic attach; select a process manually from the process list")
                 } else {
                     self.failureStage = self.phase.title
                     self.failureText = failure.isEmpty
@@ -468,147 +469,25 @@ final class EngineModel: ObservableObject {
               pid > 0, !name.isEmpty else { return nil }
         let uid = (item["uid"] as? NSNumber)?.uint32Value ?? 0
         let gid = (item["gid"] as? NSNumber)?.uint32Value ?? 0
+        let ppid = (item["ppid"] as? NSNumber)?.uint32Value ?? 0
         let kaddr = parseKaddr(item["proc"] as? String)
         let path = (item["path"] as? String) ?? ""
+        let pathSource = (item["pathSource"] as? String) ?? ""
+        let bundleIdentifier = (item["bundleIdentifier"] as? String) ?? ""
+        let displayName = (item["displayName"] as? String) ?? ""
         let source = (item["nameSource"] as? String) ?? "unknown"
         return KRWProcessRow(pid: pid, name: name, uid: uid, gid: gid,
-                             kaddr: kaddr, path: path, nameSource: source)
-    }
-
-    private static func performAutoAttachDecision() -> AutoAttachDecision {
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: "KRWAutoAttach") != nil,
-           !defaults.bool(forKey: "KRWAutoAttach") {
-            return .none
-        }
-        var error: NSString?
-        guard let list = KREListProcesses(&error) else {
-            let message = error.map { $0 as String } ?? "unknown error"
-            KRELogWrite("[auto-attach] process list failed: \(message)")
-            return .error("Process list failed: \(message)")
-        }
-        let myPid = getpid()
-        var rows: [KRWProcessRow] = []
-        for item in list {
-            guard let row = EngineModel.processRow(from: item),
-                  row.pid != myPid else { continue }
-            rows.append(row)
-        }
-        let blocked: Set<String> = [
-            "kernel_task", "launchd", "SpringBoard", "backboardd",
-            "runningboardd", "logd", "distnoted", "syslogd", "powerd",
-            "lockdownd", "notificationd", "configd", "mediaserverd",
-            "assertiond", "lsd", "tbmd", "fseventsd", "useractivityd",
-            "biometrickitd", "bluetoothd", "wifid", "thermalmonitord",
-            "apsd", "sharingd", "rapportd", "nsurlsessiond", "nsurlstoraged",
-            "keybagd", "mobileassetd", "appstored", "installd", "pasteboardd",
-            "imagent", "CommCenter", "symptomsd", "nehelper", "networkd",
-            "nesessionmanager", "securityd", "trustd", "analyticsd",
-            "coreservicesd", "watchdogd", "filecoordinationd", "metadata_d",
-            "mDNSResponder", "locationd", "siriactionsd", "KRWEngine",
-            "GameOverlayUI", "GameCenterUIService",
-        ]
-        let hints = ["knives", "荒野", "game", "genshin", "原神", "pubg",
-                     "roblox", "minecraft", "peace", "王者", "fate",
-                     "nikke", "umamusume", "ブルアカ", "arknights", "アークナイツ"]
-        let candidates = rows.filter { row in
-            let lower = row.name.lowercased()
-            if row.pid <= 100 || row.pid == 0 || row.name.isEmpty { return false }
-            if blocked.contains(row.name) || row.name.hasPrefix(".") ||
-                lower.hasSuffix("d") {
-                return false
-            }
-            // iOS 26+ Game Mode and system UI overlays are helpers, never the
-            // game target, even when their name contains "Game".
-            if lower.hasPrefix("gameoverlay") || lower.hasPrefix("gamecenterui") {
-                return false
-            }
-            return true
-        }
-
-        // 1. Previous selection (pid first, then name) if it is still running.
-        let lastPid = Int32(defaults.integer(forKey: "KRWLastAttachPid"))
-        if lastPid > 0, let row = rows.first(where: { $0.pid == lastPid }) {
-            KRELogWrite("[auto-attach] reusing last selection pid=\(lastPid): \(EngineModel.candidateDescription(row))")
-            return .attach(row)
-        }
-        let lastName = defaults.string(forKey: "KRWLastAttachName") ?? ""
-        if !lastName.isEmpty {
-            let wanted = lastName.lowercased()
-            let matches = candidates.filter {
-                $0.name.caseInsensitiveCompare(lastName) == .orderedSame ||
-                    (wanted.hasPrefix($0.name.lowercased()) && $0.name.count >= 16)
-            }
-            if matches.count == 1 {
-                KRELogWrite("[auto-attach] matched last name '\(lastName)': \(EngineModel.candidateDescription(matches[0]))")
-                return .attach(matches[0])
-            }
-            if matches.count > 1 {
-                return .prompt(matches.sorted { $0.pid > $1.pid })
-            }
-        }
-
-        // 2. Game-like candidate names.
-        let hinted = candidates.filter { row in
-            let lower = row.name.lowercased()
-            return hints.contains { lower.contains($0) }
-        }
-        if hinted.count == 1 {
-            KRELogWrite("[auto-attach] single hinted candidate: \(EngineModel.candidateDescription(hinted[0]))")
-            return .attach(hinted[0])
-        }
-        if hinted.count > 1 {
-            // Exact hint-name matches (e.g. process literally named "Game")
-            // win over partial matches such as "GameOverlayUI".
-            let exact = hinted.filter { hints.contains($0.name.lowercased()) }
-            if exact.count == 1 {
-                KRELogWrite("[auto-attach] exact hint candidate: \(EngineModel.candidateDescription(exact[0]))")
-                return .attach(exact[0])
-            }
-            let pool = exact.count > 1 ? exact : hinted
-            return .prompt(pool.sorted { $0.pid > $1.pid })
-        }
-
-        // 3. Otherwise any remaining app-like candidate.
-        if candidates.count == 1 {
-            KRELogWrite("[auto-attach] single remaining candidate: \(EngineModel.candidateDescription(candidates[0]))")
-            return .attach(candidates[0])
-        }
-        if candidates.count > 1 {
-            return .prompt(candidates.sorted { $0.pid > $1.pid })
-        }
-        KRELogWrite("[auto-attach] no candidate process found; select manually in Settings")
-        return .none
-    }
-
-    private static func candidateDescription(_ row: KRWProcessRow) -> String {
-        var text = "\(row.name)(pid=\(row.pid) uid=\(row.uid) gid=\(row.gid) kaddr=\(row.kaddrHex) src=\(row.nameSource)"
-        if !row.path.isEmpty { text += " path=\(row.path)" }
-        return text + ")"
-    }
-
-    private func applyAutoAttach(_ decision: AutoAttachDecision) {
-        switch decision {
-        case .none:
-            break
-        case .attach(let row):
-            attach(row, log: true)
-        case .prompt(let candidates):
-            processError = ""
-            autoAttachPrompt = AutoAttachPrompt(candidates: candidates)
-            let described = candidates.map { EngineModel.candidateDescription($0) }
-                .joined(separator: ", ")
-            KRELogWrite("[auto-attach] \(candidates.count) candidates found: \(described); waiting for selection")
-        case .error(let message):
-            processError = message
-        }
+                             ppid: ppid, kaddr: kaddr, path: path,
+                             pathSource: pathSource,
+                             bundleIdentifier: bundleIdentifier,
+                             displayName: displayName, nameSource: source)
     }
 
     func selectProcess(_ row: KRWProcessRow) {
-        attach(row, log: false)
+        attach(row)
     }
 
-    private func attach(_ row: KRWProcessRow, log: Bool) {
+    private func attach(_ row: KRWProcessRow) {
         guard row.pid > 0, !row.name.isEmpty else {
             processError = "Invalid process row ignored"
             KRELogWrite("[attach] ignored invalid row pid=\(row.pid) name=\(row.name)")
@@ -622,14 +501,16 @@ final class EngineModel: ObservableObject {
         defaults.set(Int(row.uid), forKey: "KRWLastAttachUID")
         defaults.set(Int(row.gid), forKey: "KRWLastAttachGID")
         defaults.set(row.kaddrHex, forKey: "KRWLastAttachKaddr")
+        defaults.set(row.path, forKey: "KRWLastAttachPath")
+        defaults.set(row.bundleIdentifier, forKey: "KRWLastAttachBundleID")
+        lastAttachPid = row.pid
+        lastAttachName = row.name
         refreshAttach()
         processError = ""
-        let detail = "uid \(row.uid) gid \(row.gid) kaddr \(row.kaddrHex) nameSource \(row.nameSource) path \(row.path)"
-        if log {
-            KRELogWrite("[auto-attach] attached \(row.name) (pid \(row.pid)) \(detail)")
-        } else {
-            KRELogWrite("[attach] user selected \(row.name) (pid \(row.pid)) \(detail)")
-        }
+        let appDetail = row.hasBundleInfo ?
+            " app=\(row.displayName) bundle=\(row.bundleIdentifier)" : ""
+        let detail = "uid \(row.uid) gid \(row.gid) ppid \(row.ppid) kaddr \(row.kaddrHex) nameSource \(row.nameSource) path \(row.path.isEmpty ? "-" : row.path)\(appDetail)"
+        KRELogWrite("[attach] selected \(row.name) (pid \(row.pid)) \(detail)")
     }
 
     func loadProcesses() {
@@ -660,11 +541,6 @@ final class EngineModel: ObservableObject {
                 }
             }
         }
-    }
-
-    func setAutoAttach(_ enabled: Bool) {
-        autoAttachEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "KRWAutoAttach")
     }
 
     // MARK: Write gate

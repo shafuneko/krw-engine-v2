@@ -81,16 +81,14 @@ struct SettingsView: View {
                 valueRow("Credentials", model.attachedCredentialsLabel, color: .primary)
                 valueRow("Kernel address", model.attachedKaddrHex, color: .primary)
             }
-            Toggle(isOn: Binding(
-                get: { model.autoAttachEnabled },
-                set: { model.setAutoAttach($0) }
-            )) {
-                Text("Auto-attach after exploit")
+            if model.lastAttachPid > 0 {
+                valueRow("Last selected",
+                         "\(model.lastAttachName.isEmpty ? "?" : model.lastAttachName) (pid \(model.lastAttachPid))")
             }
             NavigationLink {
-                ProcessPickerView(model: model, mode: .manual)
+                ProcessPickerView(model: model)
             } label: {
-                Label("Choose process manually…", systemImage: "list.bullet.rectangle")
+                Label("Choose target process…", systemImage: "list.bullet.rectangle")
             }
             if !model.processError.isEmpty {
                 Text(model.processError)
@@ -100,7 +98,7 @@ struct SettingsView: View {
         } header: {
             Text("Target Process")
         } footer: {
-            Text("Auto-attach prefers the last selected process, then game-like process names. If multiple candidates remain, KRW Engine asks you to choose. Process rows show pid, uid, gid, and the kernel proc address, with a search filter over all of them. Names use the validated p_comm field with p_name fallback. Manual selection is remembered for the next exploit and defaults to read-only access.")
+            Text("No automatic attachment: Run Exploit and app launch never select or attach a target; you must pick one manually here. Picker rows show app display name and bundle id when available, executable path (libproc or kernel vnode chain), pid/ppid, uid/gid, and kernel proc address; search covers all of them. The last selection is only remembered/highlighted for convenience and still requires a tap. Selection defaults to read-only access.")
         }
     }
 
