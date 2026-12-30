@@ -29,7 +29,6 @@ static const uint64_t kKREProcPPIDFallbackOffset = 0x20;
 // proc.p_textvp = 0x538, vnode.v_name = 0xb8 (char *), vnode.v_parent = 0xc0.
 static const uint64_t kKREProcTextvpOffset = 0x538;
 static const uint64_t kKREVnodeNameOffset = 0xB8;
-static const uint64_t kKREVnodeParentOffset = 0xC0;
 static const NSUInteger kKREVnodeMaxDepth = 64;
 static const NSUInteger kKREVnodeNameCapacity = 256;
 static const NSUInteger kKREPathMaxBytes = 1024;
@@ -37,7 +36,7 @@ static const NSUInteger kKREPathMaxBytes = 1024;
 static const NSUInteger kKREProcessMaxResults = 2048;
 static const uint32_t kKREProcessMaxWalk = 16384;
 static const uint32_t kKREProcessMaxPid = 99999;
-static const NSTimeInterval kKREProcMetaCacheSeconds = 20.0;
+static const NSTimeInterval kKREProcMetaCacheSeconds = 60.0;
 
 static NSString *gKREProcessSource = @"none";
 static NSRecursiveLock *gKREProcMetaLock = nil;
@@ -160,8 +159,15 @@ static NSString *KREProcPathFromVnodeChain(const RCDemoLayout *layout,
         }
         if (visitedCount < kKREVnodeMaxDepth) visited[visitedCount++] = vnode;
 
-        uint64_t rawParent = 0;
-        if (!KREProcRead64(vnode + kKREVnodeParentOffset, &rawParent)) return nil;
+        // v_name (+0xb8) and v_parent (+0xc0) are adjacent; read both in one
+        // kernel transfer to halve the number of round trips on socket carrier.
+        uint64_t nodeFields[2] = {0};
+        if (krw_kreadbuf(vnode + kKREVnodeNameOffset, nodeFields,
+                         sizeof(nodeFields)) != KRWStatusOK) {
+            return nil;
+        }
+        uint64_t rawName = nodeFields[0];
+        uint64_t rawParent = nodeFields[1];
         if (rawParent == 0) {
             reachedRoot = YES;
             break;
@@ -173,8 +179,6 @@ static NSString *KREProcPathFromVnodeChain(const RCDemoLayout *layout,
             break;
         }
 
-        uint64_t rawName = 0;
-        if (!KREProcRead64(vnode + kKREVnodeNameOffset, &rawName)) return nil;
         char nameBuffer[kKREVnodeNameCapacity];
         if (!KREProcReadKernelCString(rawName, bits, nameBuffer,
                                       sizeof(nameBuffer))) {
