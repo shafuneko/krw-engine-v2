@@ -69,9 +69,28 @@ struct HomeView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+            if model.exploitState != .ready {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(model.mcpRunning ? KRWTheme.success :
+                                (model.mcpBusy ? KRWTheme.warning : .secondary))
+                        .frame(width: 7, height: 7)
+                    Text(mcpSummaryText)
+                        .font(.caption2)
+                        .foregroundColor(model.mcpRunning ? KRWTheme.accent : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 2)
+    }
+
+    private var mcpSummaryText: String {
+        if model.mcpRunning { return "MCP \(model.mcpEndpoint)" }
+        if model.mcpBusy { return "MCP starting…" }
+        return "MCP OFF — enable in Settings"
     }
 
     // MARK: Status card

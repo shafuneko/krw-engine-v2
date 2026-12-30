@@ -55,8 +55,12 @@ void KRESetAttachedProcessInfo(pid_t pid, NSString *name, uint32_t uid,
             postNotificationName:KREAttachDidChangeNotification
                           object:nil];
     });
-    KRELogFormat(@"[attach] pid=%d name=%@ uid=%u gid=%u kaddr=0x%llx",
-        pid, name ?: @"", uid, gid, kaddr);
+    if (pid > 0) {
+        KRELogFormat(@"[attach] pid=%d name=%@ uid=%u gid=%u kaddr=0x%llx",
+            pid, name ?: @"", uid, gid, kaddr);
+    } else {
+        KRELogWrite(@"[attach] target cleared");
+    }
 }
 
 pid_t KREAttachedPID(void) {

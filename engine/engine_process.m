@@ -1,6 +1,7 @@
 #import "engine_process.h"
 
 #import "demo_target.h"
+#import "engine_log.h"
 #import "krw.h"
 #import "krw_private.h"
 #import "proc_util.h"
@@ -9,6 +10,8 @@
 #import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
+
+extern int proc_pidpath(pid_t pid, void *buffer, uint32_t buffersize);
 
 // Process credentials on the supported iOS 27 / 24B156 kernels.
 // proc_ro + 0x30 -> ucred; ucred cr_posix starts at +0x18 (cr_uid), with
@@ -162,20 +165,30 @@ static NSDictionary<NSString *, id> *KREProcEntry(const RCDemoLayout *layout,
     if (pid == 0 || pid > kKREProcessMaxPid) return nil;
     NSString *nameSource = nil;
     NSString *name = KREProcReadName(layout, proc, &nameSource);
+    // Invalid/empty name fields must never become empty picker rows.
+    if (!name.length) return nil;
     uint32_t uid = 0, gid = 0;
     KREProcReadCredentials(layout, proc, &uid, &gid);
+    char pathBuffer[4096] = {0};
+    NSString *path = @"";
+    if (proc_pidpath((pid_t)pid, pathBuffer, sizeof(pathBuffer)) > 0) {
+        pathBuffer[sizeof(pathBuffer) - 1] = 0;
+        NSString *resolved = [NSString stringWithUTF8String:pathBuffer];
+        if (resolved.length) path = resolved;
+    }
     return @{
         @"pid": @(pid),
-        @"name": name.length ? name : @"?",
+        @"name": name,
         @"uid": @(uid),
         @"gid": @(gid),
         @"proc": [NSString stringWithFormat:@"0x%llx", proc],
+        @"path": path,
         @"nameSource": nameSource ?: @"unknown",
     };
 }
 
 static NSArray<NSDictionary<NSString *, id> *> *
-KREWalkAllProc(const RCDemoLayout *layout) {
+KREWalkAllProc(const RCDemoLayout *layout, NSUInteger *invalidOut) {
     uint64_t selfProc = 0;
     NSString *resolveError = nil;
     if (!RCDemoResolveProcByPID(getpid(), &selfProc, &resolveError)) {
@@ -188,6 +201,7 @@ KREWalkAllProc(const RCDemoLayout *layout) {
     // back-link on every step so the &allproc head pointer is not mistaken
     // for a proc.
     uint64_t head = selfProc;
+    uint64_t listHead = 0;
     for (unsigned step = 0; step < 8192; ++step) {
         uint64_t rawPrev = 0;
         if (!KREProcRead64(head + 8, &rawPrev)) break;
@@ -196,17 +210,29 @@ KREWalkAllProc(const RCDemoLayout *layout) {
         uint64_t prevNext = 0;
         if (!KREProcRead64(prev, &prevNext)) break;
         if (KREProcPointerForAccess(prevNext, bits) != head) break;
-        uint32_t prevPid = UINT32_MAX;
-        if (krw_kreadbuf(prev + layout->proc_pid, &prevPid,
-                         sizeof(prevPid)) != KRWStatusOK ||
-            prevPid > kKREProcessMaxPid) {
-            break;
-        }
         // The list head's le_prev points at &allproc, whose following bytes
         // can look like a plausible PID. Require a valid printable proc name
         // (p_comm or p_name fallback) so the sentinel is never accepted.
-        NSString *prevName = KREProcReadName(layout, prev, NULL);
-        if (!prevName.length) break;
+        // Retry once so a transient socket/ANE read does not truncate the
+        // list walk early.
+        uint32_t prevPid = UINT32_MAX;
+        NSString *prevName = nil;
+        BOOL validPrev = NO;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (krw_kreadbuf(prev + layout->proc_pid, &prevPid,
+                             sizeof(prevPid)) == KRWStatusOK &&
+                prevPid <= kKREProcessMaxPid) {
+                prevName = KREProcReadName(layout, prev, NULL);
+                if (prevName.length) {
+                    validPrev = YES;
+                    break;
+                }
+            }
+        }
+        if (!validPrev) {
+            listHead = prev;
+            break;
+        }
         head = prev;
     }
 
@@ -215,13 +241,21 @@ KREWalkAllProc(const RCDemoLayout *layout) {
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     uint64_t proc = head;
     for (uint32_t step = 0; step < kKREProcessMaxWalk && proc; ++step) {
+        if (proc == listHead) break;
         NSString *key = [NSString stringWithFormat:@"%llu", proc];
         if ([seen containsObject:key]) break;
         [seen addObject:key];
         NSDictionary *entry = KREProcEntry(layout, proc);
-        if (entry) [out addObject:entry];
+        if (entry) {
+            [out addObject:entry];
+        } else if (invalidOut) {
+            (*invalidOut)++;
+        }
         uint64_t next = 0;
-        if (!KREProcReadPointer(proc, bits, &next) || !next) break;
+        if (!KREProcReadPointer(proc, bits, &next) || !next ||
+            next == listHead) {
+            break;
+        }
         proc = next;
     }
     if (out.count < 2) return nil;
@@ -229,7 +263,7 @@ KREWalkAllProc(const RCDemoLayout *layout) {
 }
 
 static NSArray<NSDictionary<NSString *, id> *> *
-KREWalkPIDHash(const RCDemoLayout *layout) {
+KREWalkPIDHash(const RCDemoLayout *layout, NSUInteger *invalidOut) {
     const uint32_t bits = layout->kernel_va_bits;
     uint64_t descriptor = 0;
     if (!KREProcRead64(layout->pid_hash_descriptor, &descriptor)) return nil;
@@ -267,6 +301,8 @@ KREWalkPIDHash(const RCDemoLayout *layout) {
                         [seenPid addObject:pidKey];
                         [out addObject:entry];
                     }
+                } else if (invalidOut) {
+                    (*invalidOut)++;
                 }
             }
             uint64_t nextRaw = 0;
@@ -301,8 +337,15 @@ KREFilterAndSortProcesses(NSArray<NSDictionary<NSString *, id> *> *list,
         uint32_t uid = [entry[@"uid"] unsignedIntValue];
         uint32_t gid = [entry[@"gid"] unsignedIntValue];
         uint64_t kaddr = KREProcEntryKaddr(entry);
-        if (!kreproc_matches_search(name.UTF8String, pid, uid, gid, kaddr,
-                                    searchText)) {
+        BOOL matches = kreproc_matches_search(name.UTF8String, pid, uid, gid,
+                                              kaddr, searchText) != 0;
+        if (!matches && trimmed.length) {
+            NSString *path = entry[@"path"];
+            if ([path isKindOfClass:NSString.class] && path.length) {
+                matches = [path localizedCaseInsensitiveContainsString:trimmed];
+            }
+        }
+        if (!matches) {
             continue;
         }
         [out addObject:entry];
@@ -334,14 +377,16 @@ KRESnapshotProcessesMatching(NSString *search, NSString **error) {
         return nil;
     }
 
-    NSArray<NSDictionary<NSString *, id> *> *list = KREWalkAllProc(layout);
-    if (list.count) {
+    NSUInteger invalid = 0;
+    NSArray<NSDictionary<NSString *, id> *> *raw = KREWalkAllProc(layout, &invalid);
+    if (raw.count) {
         gKREProcessSource = @"allproc";
     } else {
-        list = KREWalkPIDHash(layout);
-        if (list.count) gKREProcessSource = @"pidhash";
+        invalid = 0;
+        raw = KREWalkPIDHash(layout, &invalid);
+        if (raw.count) gKREProcessSource = @"pidhash";
     }
-    if (!list.count) {
+    if (!raw.count) {
         if (error) {
             *error = [NSString stringWithFormat:
                 @"process enumeration failed (allproc and pid hash): %@",
@@ -349,7 +394,29 @@ KRESnapshotProcessesMatching(NSString *search, NSString **error) {
         }
         return nil;
     }
-    return KREFilterAndSortProcesses(list, search) ?: @[];
+    // Deduplicate by PID (allproc/PID-hash walks can observe a process twice
+    // while it is being torn down); the first valid entry wins.
+    NSMutableArray<NSDictionary<NSString *, id> *> *unique =
+        [NSMutableArray arrayWithCapacity:raw.count];
+    NSMutableSet<NSString *> *seenPids = [NSMutableSet set];
+    NSUInteger duplicates = 0;
+    for (NSDictionary<NSString *, id> *entry in raw) {
+        NSString *pidKey = [NSString stringWithFormat:@"%@", entry[@"pid"]];
+        if ([seenPids containsObject:pidKey]) {
+            duplicates++;
+            continue;
+        }
+        [seenPids addObject:pidKey];
+        [unique addObject:entry];
+    }
+    NSArray<NSDictionary<NSString *, id> *> *result =
+        KREFilterAndSortProcesses(unique, search) ?: @[];
+    KRELogFormat(@"[process] source=%@ raw=%lu unique=%lu duplicates=%lu invalid=%lu shown=%lu search=%@",
+        gKREProcessSource, (unsigned long)raw.count,
+        (unsigned long)unique.count, (unsigned long)duplicates,
+        (unsigned long)invalid, (unsigned long)result.count,
+        [search isKindOfClass:NSString.class] && search.length ? search : @"-");
+    return result;
 }
 
 NSArray<NSDictionary<NSString *, id> *> *

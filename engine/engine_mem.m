@@ -16,18 +16,25 @@ static const uint64_t kKREVMMapPmapOffset = 0x58;
 static const uint64_t kKREPmapRootVAOffset = 0;
 static const uint64_t kKREPmapRootPAOffset = 8;
 
-// vm_map / vm_map_entry layout of the 24B156 kernel (XNU xnu-12377 layout:
-// ilock 0x10, unlink_timestamp 0x8, vm_map_header at +0x18, vm_map_store_root
-// 0x10, pmap at +0x58; vm_map_links is 0x28 bytes with next at +0).
-static const uint64_t kKREMapHdrOffset = 0x18;
-static const uint64_t kKREMapHdrNextOffset = 0x18;
-static const uint64_t kKREMapHdrNEntriesOffset = 0x40;
-static const uint64_t kKREEntryNextOffset = 0x00;
+// vm_map / vm_map_entry layout of the iOS 27 (xnu-13432) 24B156 kernel, as
+// verified by the iPhone18,3 offset profile and live dumps:
+//   vm_map:  header at +0, hdr.links.next at +0, nentries at +0x28,
+//            lock at +0x30, pmap at +0x58.
+//   entry:   links.next at +0x8, start +0x10, end +0x18, object word +0x28
+//            (low 2 bits: 0 direct object, 1 kernel object, 3 submap),
+//            compacted flags at +0x38 with protection in bits 4..6.
+// The previous xnu-12377 offsets (header +0x18, next +0x18/+0x00, nentries
+// +0x40, protection shift 7) produced "vm_map first entry pointer is invalid"
+// on real hardware even though pm self-test passed.
+static const uint64_t kKREMapHdrOffset = 0x0;
+static const uint64_t kKREMapHdrNextOffset = 0x0;
+static const uint64_t kKREMapHdrNEntriesOffset = 0x28;
+static const uint64_t kKREEntryNextOffset = 0x08;
 static const uint64_t kKREEntryStartOffset = 0x10;
 static const uint64_t kKREEntryEndOffset = 0x18;
 static const uint64_t kKREEntryObjectOffset = 0x28;
 static const uint64_t kKREEntryFlagsOffset = 0x38;
-static const uint64_t kKREEntryProtShift = 7;
+static const uint64_t kKREEntryProtShift = 4;
 static const uint64_t kKREEntryProtMask = 0x7;
 static const uint32_t kKREMaxRegions = 2000000;
 static const uint64_t kKREMaxUserAddress = 0x10000000000ULL;
@@ -658,7 +665,7 @@ static BOOL KREReadRegions(KREPMContext *context, uint64_t map,
             @"size": @(end - start),
             @"prot": @(prot),
             @"protString": KREProtectionString(prot),
-            @"isSubMap": @((objectBits & 2U) != 0),
+            @"isSubMap": @((objectBits & 3U) == 3U),
         }];
         if (!KREPMReadPointer(entry + kKREEntryNextOffset, context->vaBits,
                               &next) || next == entry ||

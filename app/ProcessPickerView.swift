@@ -34,7 +34,8 @@ struct ProcessPickerView: View {
                 String($0.pid).contains(query) ||
                 String($0.uid).contains(query) ||
                 String($0.gid).contains(query) ||
-                $0.kaddrHex.localizedCaseInsensitiveContains(query)
+                $0.kaddrHex.localizedCaseInsensitiveContains(query) ||
+                $0.path.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -93,6 +94,13 @@ struct ProcessPickerView: View {
                             Text(row.kaddrHex)
                                 .font(.system(.caption2, design: .monospaced))
                                 .foregroundColor(.secondary)
+                            if !row.path.isEmpty {
+                                Text(row.path)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
                         Spacer()
                         if row.pid == model.attachedPid {
@@ -106,7 +114,7 @@ struct ProcessPickerView: View {
                 .foregroundColor(.primary)
             }
         }
-        .searchable(text: $search, prompt: "Filter by name, pid, uid, gid, or kaddr")
+        .searchable(text: $search, prompt: "Filter by name, pid, uid, gid, kaddr, or path")
         .navigationTitle(isAuto ? "Choose Target Process" : "Processes")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

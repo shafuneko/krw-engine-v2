@@ -268,7 +268,7 @@ struct SettingsView: View {
         } header: {
             Text("MCP Server (LAN)")
         } footer: {
-            Text("JSON-RPC 2.0 over Streamable HTTP at POST /mcp (Bearer or X-API-Key). Default port 8765, default OFF. The token is random per launch and is never written to the log. Read-only tools work without opt-in; write tools follow the Memory gate. The server stays reachable in the background only while keep-alive is active.")
+            Text("JSON-RPC 2.0 over Streamable HTTP at POST /mcp (Bearer or X-API-Key). Default port 8765, default ON (token required; turn OFF here if not needed). The token is random per launch and is never written to the log. Read-only tools work without opt-in; write tools follow the Memory gate. The server stays reachable in the background only while keep-alive is active. On Home the Ready card shows the live MCP URL or OFF.")
         }
     }
 

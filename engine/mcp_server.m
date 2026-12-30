@@ -502,9 +502,9 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Exploit stage/status, kernel base/slide, carrier, attached process, write mode, scan state, and MCP info.",
             @{}, @[]),
         KREMCPTool(@"list_processes",
-            @"List running processes via kernel R/W allproc walk (kernel_task is excluded). Each entry has pid, name, uid, gid, kaddr, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, or kaddr.",
+            @"List running processes via kernel R/W allproc walk (kernel_task is excluded). Each entry has pid, name, uid, gid, kaddr, path, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, kaddr, or path.",
             @{@"search": @{@"type": @"string",
-                  @"description": @"Optional substring filter (name, pid, uid, gid, or kaddr)"}},
+                  @"description": @"Optional substring filter (name, pid, uid, gid, kaddr, or path)"}},
             @[]),
         KREMCPTool(@"attach",
             @"Attach to a process by pid or name. Memory/scan tools then default to it.",
@@ -671,6 +671,7 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
                 @"uid": process[@"uid"] ?: @0,
                 @"gid": process[@"gid"] ?: @0,
                 @"kaddr": process[@"proc"] ?: @"0x0",
+                @"path": process[@"path"] ?: @"",
                 @"nameSource": process[@"nameSource"] ?: @"unknown",
             }];
         }
@@ -744,6 +745,7 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
         NSString *foundName = match[@"name"] ?: @"?";
         NSNumber *foundUID = match[@"uid"] ?: @0;
         NSNumber *foundGID = match[@"gid"] ?: @0;
+        NSString *foundPath = match[@"path"] ?: @"";
         NSString *foundKaddrText = match[@"proc"] ?: @"0x0";
         uint64_t foundKaddr = 0;
         KREParseHexUInt64(foundKaddrText, &foundKaddr);
@@ -759,6 +761,7 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             @"uid": foundUID,
             @"gid": foundGID,
             @"kaddr": foundKaddrText,
+            @"path": foundPath,
         }, NO);
     }
     if ([toolName isEqualToString:@"list_regions"]) {
