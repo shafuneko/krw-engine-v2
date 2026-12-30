@@ -148,8 +148,9 @@ for name in sorted(os.listdir(os.path.join(ROOT, "resources"))):
 
 # ---- bundled H5GG HTML/JS assets (MIT) ----
 h5gg_children = []
-for name in ["Index.html", "Index-en.html", "jquery.min.js", "initial.js",
-             "h5gg-js-doc.js", "h5gg-js-doc-en.js"]:
+for name in ["Index.html", "Index-en.html", "Index-ja.html", "jquery.min.js",
+             "initial.js", "h5gg-js-doc.js", "h5gg-js-doc-en.js",
+             "h5gg-js-doc-ja.js"]:
     add_file(("h5gg", name), name, name, "file")
     h5gg_children.append(("h5gg", name))
     add_build(("h5gg", name), ("h5gg", name), resources_phase,

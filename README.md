@@ -57,7 +57,7 @@ The old app grew into a WKWebView-in-app shell with duplicated settings and debu
   - **Name fields**: `p_comm` (17-byte executable name) is primary on iPhone18,3 / 24B156; `p_name` (33-byte mutable name) is fallback. Both fields are calibrated against the app's own libproc name at layout resolution (`p_comm = 0x55c`, `p_name = 0x56d` on this kernel; dynamic `self` name discovery remains as fallback). Name validation rejects empty leading bytes, non-printable ASCII, unterminated fields, and overlong fields before falling back (`engine/proc_util.c` host-tested).
   - **Credentials**: layout resolution calibrates `struct proc` `p_uid`/`p_gid` offsets by matching this process's own `getuid()`/`getgid()` pair; per-process reads use those direct fields first. If calibration was inconclusive, the reader falls back to `proc_ro (+0x18) → p_ucred (+0x30) → cr_uid (+0x18)` and `cr_gid = cr_groups[0] (+0x28)` (`cr_label` at ucred `+0x78` matches the verified 24B156 profile), then to the XNU `p_uid`/`p_gid` (`+0x28`/`+0x2c`) layout.
 - **Layout** (`engine/demo_target.m`): resolves the live 42-bit Duo layout from the kernel's PID hash descriptor; no machine/build hardcoding.
-- **H5GG engine** (`engine/h5gg_engine.m`): types I8/U8/I16/U16/I32/U32/I64/U64/F32/F64, exact or range `a~b`/`a～b`, float tolerance, `searchNumber` (first scan then refine), explicit `next`, `searchNearby`, `getValue`, `setValue`, `editAll`, `getResults`, `getResultsCount`, `clearResults`, `setFloatTolerance`, `getRangesList` (Mach-O header scan → segments/LC_ID_DYLIB), `getProcList`, `setTargetProc`, `getLocalScripts`. Scan budget default 16 MiB, max 256 MiB, 90 s limit, 200k candidate cap, 10k `getResults` page limit. Only writable regions are scanned; offsets are aligned to the value size.
+- **H5GG engine** (`engine/h5gg_engine.m`): types I8/U8/I16/U16/I32/U32/I64/U64/F32/F64, exact or range `a~b`/`a～b`, float tolerance, `searchNumber` (first scan then refine), explicit `next`, `searchNearby`, `getValue`, `setValue`, `editAll`, `getResults`, `getResultsCount`, `clearResults`, `setFloatTolerance`, `getRangesList` (Mach-O header scan → segments/LC_ID_DYLIB), `getProcList`, `setTargetProc`, `getLocalScripts`. Scan budget default 16 MiB, max 256 MiB, 90 s limit, 200k candidate cap, 10k `getResults` page limit. Only writable regions are scanned; offsets are aligned to the value size. Bundled H5GG HTML UI is localized to Japanese by default: `Index-ja.html` (English/Chinese originals kept as `Index-en.html`/`Index.html`) and `h5gg-js-doc-ja.js`; `initial.js` also reports JS errors in Japanese for `ja-*` locales. Overlay `/ui/index.html` serves Japanese by default (`?lang=en`/`?lang=zh` selects other languages).
 
 ## JavaScript engine context (`engine/engine_js.m`)
 
@@ -116,7 +116,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 ### Phase 2 foundation routes (loopback only)
 
-- `GET /ui`, `/ui/index.html` — bundled H5GG `Index.html` with inlined jQuery and a synchronous-XHR `h5gg` shim.
+- `GET /ui`, `/ui/index.html` — bundled H5GG Japanese UI `Index-ja.html` by default (inlined jQuery + synchronous-XHR `h5gg` shim); optional `?lang=en` serves `Index-en.html` and `?lang=zh` serves `Index.html`, falling back to Japanese if a resource is missing.
 - `GET /ui/assets/<name>` — whitelisted bundled/Documents/www static files.
 - `GET /ui/script?name=<file>` — `Documents/scripts` (or www/Documents) `.js`/`.html`.
 - `POST /h5gg` — JSON `{cmd, args}` dispatched through `KREH5GGDispatchCommand` (`h5gg.*`, `krw.status`).
@@ -137,7 +137,7 @@ app/                     SwiftUI app (KRWEngineApp, EngineModel, HomeView, Setti
 engine/                  ObjC/C engine: bridge, log, pm read/write, process list, h5gg, JSC context, MCP server, pm_walk, hud_stage, demo_target
 sources/kaslr/           Terminus KASLR/kernel layout resolution
 sources/krw/             Terminus kernel R/W + ANE/socket carriers
-third_party/H5GG/        H5GG HTML/JS assets + JS docs + MIT license (not native-compiled)
+third_party/H5GG/        H5GG HTML/JS assets (Index.html, Index-en.html, Index-ja.html, initial.js, jQuery) + JS docs (h5gg-js-doc*.js) + MIT license (not native-compiled)
 third_party/libgrabkernel2/  exact kernelcache fetch/cache (MIT)
 third_party/partial/     kernelcache partial parsing (MIT)
 resources/               12 HWX templates bundled into the app
@@ -153,6 +153,7 @@ Workflow: `.github/workflows/build.yml` — on push to `main`, pull requests, an
    - `clang -std=c11 -Wall -Wextra -Iengine engine/pm_walk.c _tools/pm_walk_test.c`
    - `clang -std=c11 -Wall -Wextra -Iengine engine/hud_stage.c _tools/hud_stage_test.c`
    - `clang -std=c11 -Wall -Wextra -Iengine engine/proc_util.c _tools/proc_util_test.c` (name validation + search filter)
+   - `python3 _tools/h5gg_ja_test.py` (Japanese H5GG HTML/JS assets, jQuery stub marker, JS API contract, server/project wiring)
 3. `xcodebuild` Release, `iphoneos`, generic iOS device, code signing disabled, `ARCHS=arm64e`.
 4. Packages unsigned `KRWEngine.ipa`, verifies `com.shafuneko.krwengine` / version `2.0.0` / `KRW Engine`, checks 12 `.hwx` templates and H5GG assets, computes SHA256, uploads artifact `KRWEngine-ipa`, and on `main` publishes/updates GitHub Release `main-latest` with `KRWEngine.ipa` + `KRWEngine.ipa.sha256`.
 5. Run URL, Release URL, and SHA256 are reported in the workflow summary and release notes.

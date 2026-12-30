@@ -457,12 +457,25 @@ static NSString *const kKREOverlayShimScript =
     @"  log('overlay H5GG UI shim loaded (Phase 1 foundation, loopback only): ' + location.href);\n"
     @"})();";
 
-static NSString *KREMCPOverlayIndexHTML(void) {
-    NSString *html = KREMCPReadResourceFile(@"Index.html");
+static NSString *KREMCPOverlayIndexHTML(NSString *language) {
+    NSString *resourceName = @"Index-ja.html";
+    if ([language isKindOfClass:NSString.class]) {
+        if ([language caseInsensitiveCompare:@"en"] == NSOrderedSame) {
+            resourceName = @"Index-en.html";
+        } else if ([language caseInsensitiveCompare:@"zh"] == NSOrderedSame) {
+            resourceName = @"Index.html";
+        }
+    }
+    NSString *html = KREMCPReadResourceFile(resourceName);
+    if (!html.length && ![resourceName isEqualToString:@"Index-ja.html"]) {
+        html = KREMCPReadResourceFile(@"Index-ja.html");
+    }
+    if (!html.length) html = KREMCPReadResourceFile(@"Index-en.html");
+    if (!html.length) html = KREMCPReadResourceFile(@"Index.html");
     NSString *jquery = KREMCPReadResourceFile(@"jquery.min.js");
     if (!html.length) {
         return @"<html><body style='background:#111;color:#eee;font-family:-apple-system'>"
-               @"<h2>KRW Engine</h2><p>H5GG Index.html is missing.</p></body></html>";
+               @"<h2>KRW Engine</h2><p>H5GG index HTML is missing.</p></body></html>";
     }
     if (jquery.length) {
         html = [html stringByReplacingOccurrencesOfString:@"var h5gg_jquery_stub;"
@@ -1495,7 +1508,8 @@ static void *KREMCPAcceptThread(void *arg) {
     }
     if ([path isEqualToString:@"/ui/index.html"] ||
         [path isEqualToString:@"/ui/"] || [path isEqualToString:@"/ui"]) {
-        NSString *html = KREMCPOverlayIndexHTML();
+        NSString *language = KREMCPQueryValue(query, @"lang");
+        NSString *html = KREMCPOverlayIndexHTML(language);
         NSData *body = [html dataUsingEncoding:NSUTF8StringEncoding];
         [self sendResponse:client status:200 reason:@"OK"
                contentType:@"text/html; charset=utf-8" body:body
