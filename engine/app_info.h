@@ -4,8 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Best-effort installed-app metadata lookup for process rows. All
 /// LSApplicationWorkspace / NSBundle work is executed on the main thread
-/// (callers on other threads hand off asynchronously with a bounded wait and
-/// fall back to nil on timeout). Result:
+/// (callers on other threads hand off asynchronously with a 1.5 s bounded wait
+/// and fall back to nil on timeout). Result:
 ///   @"bundleIdentifier" NSString
 ///   @"displayName" NSString (may be empty)
 /// Returns nil when nothing could be matched or any lookup fails.

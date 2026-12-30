@@ -392,7 +392,7 @@ KREAppInfoLookup(NSString *path, NSString *executableName) {
             }
         });
         if (dispatch_semaphore_wait(semaphore,
-                dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC)) != 0) {
+                dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC)) != 0) {
             return nil;
         }
         return result;
