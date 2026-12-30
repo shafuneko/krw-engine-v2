@@ -1,0 +1,138 @@
+name: Build KRW Engine v2 IPA
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: krw-engine-v2-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Show Xcode and SDK versions
+        run: |
+          set -euo pipefail
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+          xcodebuild -project KRWEngine.xcodeproj -list
+
+      - name: Host unit test (pm 42-bit page-table walk)
+        run: |
+          set -euo pipefail
+          clang -std=c11 -Wall -Wextra -Iengine engine/pm_walk.c _tools/pm_walk_test.c -o "$RUNNER_TEMP/pm_walk_test"
+          "$RUNNER_TEMP/pm_walk_test"
+
+      - name: Host unit test (HUD staging + line geometry)
+        run: |
+          set -euo pipefail
+          clang -std=c11 -Wall -Wextra -Iengine engine/hud_stage.c _tools/hud_stage_test.c -o "$RUNNER_TEMP/hud_stage_test"
+          "$RUNNER_TEMP/hud_stage_test"
+
+      - name: Build KRWEngine (Release, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project KRWEngine.xcodeproj \
+            -scheme KRWEngine \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/KRWEngine" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package unsigned IPA and SHA256
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/KRWEngine/Build/Products/Release-iphoneos/KRWEngine.app"
+          test -f "$APP/KRWEngine"
+          echo "== app bundle =="
+          find "$APP" -maxdepth 2 -type f | sort
+          echo "== architectures =="
+          lipo -info "$APP/KRWEngine"
+          echo "== metadata =="
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          display="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist")"
+          echo "bundle_id=$bundle_id version=$version display=$display"
+          test "$bundle_id" = "com.shafuneko.krwengine"
+          test "$version" = "2.0.0"
+          test "$display" = "KRW Engine"
+          echo "== hwx templates =="
+          hwx_count="$(ls "$APP"/*.hwx | wc -l | tr -d ' ')"
+          echo "hwx_count=$hwx_count"
+          test "$hwx_count" = "12"
+          test -f "$APP/Index.html"
+          test -f "$APP/jquery.min.js"
+
+          rm -rf "$RUNNER_TEMP/ipa"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          (
+            cd "$RUNNER_TEMP/ipa"
+            ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/KRWEngine.ipa"
+          )
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 KRWEngine.ipa | tee KRWEngine.ipa.sha256
+          unzip -l KRWEngine.ipa | head -40
+          {
+            echo "### KRWEngine.ipa"
+            echo ""
+            echo "- Version: \`$version\` (\`$bundle_id\`)"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- SHA256: \`$(cut -d' ' -f1 KRWEngine.ipa.sha256)\`"
+            echo "- Host tests: pm_walk PASS, hud_stage PASS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: KRWEngine-ipa
+          path: |
+            KRWEngine.ipa
+            KRWEngine.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish or update main-latest Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="main-latest"
+          title="KRW Engine v2 — latest main build"
+          sha256="$(cut -d' ' -f1 KRWEngine.ipa.sha256)"
+          notes="Unsigned KRWEngine.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). Version 2.0.0. SHA256: \`$sha256\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh api --method PATCH \
+              "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release upload "$tag" \
+              KRWEngine.ipa KRWEngine.ipa.sha256 --clobber
+            gh release edit "$tag" --target "$GITHUB_SHA" \
+              --title "$title" --notes "$notes" --latest
+          else
+            gh release create "$tag" \
+              KRWEngine.ipa KRWEngine.ipa.sha256 \
+              --target "$GITHUB_SHA" --title "$title" \
+              --notes "$notes" --latest
+          fi
