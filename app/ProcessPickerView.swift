@@ -31,7 +31,10 @@ struct ProcessPickerView: View {
         if query.isEmpty { return candidates }
         return candidates.filter {
             $0.name.localizedCaseInsensitiveContains(query) ||
-                String($0.pid).contains(query)
+                String($0.pid).contains(query) ||
+                String($0.uid).contains(query) ||
+                String($0.gid).contains(query) ||
+                $0.kaddrHex.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -39,7 +42,7 @@ struct ProcessPickerView: View {
         List {
             if isAuto {
                 Section {
-                    Text("Multiple candidate processes were found. Choose the target for this session, or cancel and select later in Settings.")
+                    Text("Multiple candidate processes were found. Choose the target for this session, or cancel and select later in Settings. Each row shows pid, uid, gid, and kernel proc address.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -84,8 +87,11 @@ struct ProcessPickerView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(row.name)
                                 .font(.subheadline)
-                            Text("pid \(row.pid)")
+                            Text(row.credentialsLabel)
                                 .font(.caption2)
+                                .foregroundColor(.secondary)
+                            Text(row.kaddrHex)
+                                .font(.system(.caption2, design: .monospaced))
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
@@ -100,7 +106,7 @@ struct ProcessPickerView: View {
                 .foregroundColor(.primary)
             }
         }
-        .searchable(text: $search, prompt: "Filter by name or pid")
+        .searchable(text: $search, prompt: "Filter by name, pid, uid, gid, or kaddr")
         .navigationTitle(isAuto ? "Choose Target Process" : "Processes")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

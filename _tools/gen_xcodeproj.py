@@ -67,6 +67,8 @@ engine_files = [
     ("engine_mem.m", "sourcecode.c.objc", True),
     ("engine_process.h", "sourcecode.c.h", False),
     ("engine_process.m", "sourcecode.c.objc", True),
+    ("proc_util.h", "sourcecode.c.h", False),
+    ("proc_util.c", "sourcecode.c.c", True),
     ("engine_js.h", "sourcecode.c.h", False),
     ("engine_js.m", "sourcecode.c.objc", True),
     ("h5gg_engine.h", "sourcecode.c.h", False),

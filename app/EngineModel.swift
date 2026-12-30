@@ -54,7 +54,13 @@ enum KRWExploitPhase: Int, Equatable {
 struct KRWProcessRow: Identifiable, Equatable {
     let pid: Int32
     let name: String
+    let uid: UInt32
+    let gid: UInt32
+    let kaddr: UInt64
+    let nameSource: String
     var id: Int32 { pid }
+    var kaddrHex: String { "0x" + String(kaddr, radix: 16) }
+    var credentialsLabel: String { "pid \(pid) · uid \(uid) · gid \(gid)" }
 }
 
 struct KRWScriptRow: Identifiable, Equatable {
@@ -95,6 +101,9 @@ final class EngineModel: ObservableObject {
     @Published var carrier = "-"
     @Published private(set) var attachedPid: Int32 = 0
     @Published private(set) var attachedName = ""
+    @Published private(set) var attachedUid: UInt32 = 0
+    @Published private(set) var attachedGid: UInt32 = 0
+    @Published private(set) var attachedKaddr: UInt64 = 0
 
     // MARK: Target process
 
@@ -147,6 +156,12 @@ final class EngineModel: ObservableObject {
     var busy: Bool { exploitState == .running || stopping || writeBusy || mcpBusy }
     var attachedLabel: String {
         attachedPid > 0 ? "\(attachedName.isEmpty ? "?" : attachedName) (pid \(attachedPid))" : "None"
+    }
+    var attachedKaddrHex: String {
+        attachedPid > 0 ? "0x" + String(attachedKaddr, radix: 16) : "-"
+    }
+    var attachedCredentialsLabel: String {
+        attachedPid > 0 ? "uid \(attachedUid) · gid \(attachedGid)" : "-"
     }
     var logText: String {
         let tail = logLines.suffix(60).joined(separator: "\n")
@@ -259,6 +274,9 @@ final class EngineModel: ObservableObject {
         let name = KREAttachedName()
         attachedPid = pid
         attachedName = pid > 0 ? name : ""
+        attachedUid = pid > 0 ? KREAttachedUID() : 0
+        attachedGid = pid > 0 ? KREAttachedGID() : 0
+        attachedKaddr = pid > 0 ? KREAttachedKaddr() : 0
     }
 
     func clearLog() {
@@ -426,6 +444,27 @@ final class EngineModel: ObservableObject {
 
     // MARK: Target process attach
 
+    private static func parseKaddr(_ text: String?) -> UInt64 {
+        guard var value = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return 0 }
+        if value.hasPrefix("0x") || value.hasPrefix("0X") {
+            value.removeFirst(2)
+        }
+        return UInt64(value, radix: 16) ?? 0
+    }
+
+    private static func processRow(from item: [String: Any]) -> KRWProcessRow? {
+        guard let pid = (item["pid"] as? NSNumber)?.int32Value,
+              let name = item["name"] as? String,
+              pid > 0, !name.isEmpty else { return nil }
+        let uid = (item["uid"] as? NSNumber)?.uint32Value ?? 0
+        let gid = (item["gid"] as? NSNumber)?.uint32Value ?? 0
+        let kaddr = parseKaddr(item["proc"] as? String)
+        let source = (item["nameSource"] as? String) ?? "unknown"
+        return KRWProcessRow(pid: pid, name: name, uid: uid, gid: gid,
+                             kaddr: kaddr, nameSource: source)
+    }
+
     private static func performAutoAttachDecision() -> AutoAttachDecision {
         let defaults = UserDefaults.standard
         if defaults.object(forKey: "KRWAutoAttach") != nil,
@@ -441,10 +480,9 @@ final class EngineModel: ObservableObject {
         let myPid = getpid()
         var rows: [KRWProcessRow] = []
         for item in list {
-            guard let pid = (item["pid"] as? NSNumber)?.int32Value,
-                  let name = item["name"] as? String,
-                  pid > 0, pid != myPid, !name.isEmpty else { continue }
-            rows.append(KRWProcessRow(pid: pid, name: name))
+            guard let row = EngineModel.processRow(from: item),
+                  row.pid != myPid else { continue }
+            rows.append(row)
         }
         let blocked: Set<String> = [
             "kernel_task", "launchd", "SpringBoard", "backboardd",
@@ -522,16 +560,20 @@ final class EngineModel: ObservableObject {
 
     private func attach(_ row: KRWProcessRow, log: Bool) {
         KREH5GGClearResults()
-        KRESetAttachedProcess(row.pid, row.name)
+        KRESetAttachedProcessInfo(row.pid, row.name, row.uid, row.gid, row.kaddr)
         let defaults = UserDefaults.standard
         defaults.set(Int(row.pid), forKey: "KRWLastAttachPid")
         defaults.set(row.name, forKey: "KRWLastAttachName")
+        defaults.set(Int(row.uid), forKey: "KRWLastAttachUID")
+        defaults.set(Int(row.gid), forKey: "KRWLastAttachGID")
+        defaults.set(row.kaddrHex, forKey: "KRWLastAttachKaddr")
         refreshAttach()
         processError = ""
+        let detail = "uid \(row.uid) gid \(row.gid) kaddr \(row.kaddrHex) nameSource \(row.nameSource)"
         if log {
-            KRELogWrite("[auto-attach] attached \(row.name) (pid \(row.pid))")
+            KRELogWrite("[auto-attach] attached \(row.name) (pid \(row.pid)) \(detail)")
         } else {
-            KRELogWrite("[attach] user selected \(row.name) (pid \(row.pid))")
+            KRELogWrite("[attach] user selected \(row.name) (pid \(row.pid)) \(detail)")
         }
     }
 
@@ -548,9 +590,8 @@ final class EngineModel: ObservableObject {
             var rows: [KRWProcessRow] = []
             if let list {
                 for item in list {
-                    if let pid = (item["pid"] as? NSNumber)?.int32Value,
-                       let name = item["name"] as? String, pid > 0 {
-                        rows.append(KRWProcessRow(pid: pid, name: name))
+                    if let row = EngineModel.processRow(from: item) {
+                        rows.append(row)
                     }
                 }
             }

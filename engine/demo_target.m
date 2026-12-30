@@ -2,6 +2,7 @@
 
 #import "krw.h"
 #import "krw_private.h"
+#import "proc_util.h"
 
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -20,6 +21,9 @@ enum {
     RCProcListNextOffset = 0,
     RCProcROOffset = 0x18,
     RCProcROTaskOffset = 0x8,
+    RCProcCommOffset = 0x55c,
+    RCProcNameOffset = 0x56d,
+    RCProcNameDistance = 0x11,
     RCTaskThreadsOffset = 0x50,
     RCTaskItkSpaceOffset = 0x310,
     RCThreadROOwnerOffset = 0,
@@ -348,6 +352,17 @@ static BOOL RCResolveSharedCacheSlide(RCDemoLayout *layout, NSString **error)
     return YES;
 }
 
+static BOOL RCNameFieldMatchesSelf(const uint8_t *bytes, size_t size,
+                                   size_t maxLen, const char *selfName)
+{
+    size_t len = kreproc_name_valid_length(bytes, size, maxLen);
+    if (len == 0) return NO;
+    size_t selfLen = strnlen(selfName, 256);
+    size_t compare = selfLen < maxLen ? selfLen : maxLen;
+    if (compare == 0 || len < compare) return NO;
+    return memcmp(bytes, selfName, compare) == 0;
+}
+
 static BOOL RCResolveProcNames(RCDemoLayout *layout, NSString **error)
 {
     char selfName[64] = {0};
@@ -372,8 +387,85 @@ static BOOL RCResolveProcNames(RCDemoLayout *layout, NSString **error)
         layout->proc_name[layout->proc_name_count++] =
             RCProcNameSearchStart + offset;
     }
+
+    // Prefer the self-calibrated p_comm/p_name classification on the target
+    // kernel. p_comm is the always-populated executable name; p_name may be
+    // empty, non-printable, or custom. Validation compares against this
+    // process's libproc name so offsets are never trusted blindly.
+    uint8_t comm[33] = {0};
+    uint8_t pname[33] = {0};
+    if (RCRead(layout->self_proc + RCProcCommOffset, comm, 17) &&
+        RCNameFieldMatchesSelf(comm, 17, 16, selfName)) {
+        layout->proc_comm_offset = RCProcCommOffset;
+    }
+    if (RCRead(layout->self_proc + RCProcNameOffset, pname, 33) &&
+        RCNameFieldMatchesSelf(pname, 33, 32, selfName)) {
+        layout->proc_name_offset = RCProcNameOffset;
+    }
+    if (!layout->proc_comm_offset || !layout->proc_name_offset) {
+        for (uint32_t i = 0; i < layout->proc_name_count; ++i) {
+            for (uint32_t j = i + 1; j < layout->proc_name_count; ++j) {
+                if (layout->proc_name[j] ==
+                    layout->proc_name[i] + RCProcNameDistance) {
+                    if (!layout->proc_comm_offset) {
+                        layout->proc_comm_offset = layout->proc_name[i];
+                    }
+                    if (!layout->proc_name_offset) {
+                        layout->proc_name_offset = layout->proc_name[j];
+                    }
+                }
+            }
+        }
+    }
+    if (!layout->proc_comm_offset && !layout->proc_name_offset &&
+        layout->proc_name_count > 0) {
+        // Legacy fallback for kernels where the explicit fields did not
+        // calibrate: keep the previously resolved candidate list.
+        layout->proc_name_offset = layout->proc_name[0];
+    }
+    uint32_t explicitOffsets[2] = {
+        layout->proc_comm_offset, layout->proc_name_offset,
+    };
+    for (size_t i = 0; i < sizeof(explicitOffsets) / sizeof(explicitOffsets[0]);
+         ++i) {
+        uint32_t offset = explicitOffsets[i];
+        if (offset == 0 || layout->proc_name_count >= 4) continue;
+        BOOL present = NO;
+        for (uint32_t j = 0; j < layout->proc_name_count; ++j) {
+            if (layout->proc_name[j] == offset) {
+                present = YES;
+                break;
+            }
+        }
+        if (!present) layout->proc_name[layout->proc_name_count++] = offset;
+    }
     if (layout->proc_name_count == 0) {
         return RCFail(error, @"live proc name fields were not found");
+    }
+
+    // Calibrate p_uid/p_gid by finding the adjacent pair matching our own
+    // getuid()/getgid() near the start of struct proc. This avoids relying on
+    // a hardcoded 24B156 offset while still giving callers direct field reads.
+    {
+        enum { RCProcIDSearchStart = 0x20, RCProcIDSearchSize = 0x40 };
+        uint8_t idBytes[RCProcIDSearchSize] = {0};
+        if (RCRead(layout->self_proc + RCProcIDSearchStart,
+                   idBytes, sizeof(idBytes))) {
+            uint32_t selfUID = (uint32_t)getuid();
+            uint32_t selfGID = (uint32_t)getgid();
+            for (uint32_t offset = 0;
+                 offset + 8 <= sizeof(idBytes); offset += 4) {
+                uint32_t uid = 0, gid = 0;
+                memcpy(&uid, idBytes + offset, sizeof(uid));
+                memcpy(&gid, idBytes + offset + sizeof(uid), sizeof(gid));
+                if (uid == selfUID && gid == selfGID) {
+                    layout->proc_uid_offset = RCProcIDSearchStart + offset;
+                    layout->proc_gid_offset =
+                        RCProcIDSearchStart + offset + sizeof(uid);
+                    break;
+                }
+            }
+        }
     }
     layout->proc_list_next = RCProcListNextOffset;
     return YES;

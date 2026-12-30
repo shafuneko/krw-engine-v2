@@ -1607,26 +1607,27 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
             return NSNull.null;
         }
         NSString *error = nil;
+        NSString *filter = KREH5GGTrim(KREH5GGStringArg(args, 0));
         NSArray<NSDictionary<NSString *, id> *> *list =
-            KRESnapshotProcesses(&error);
+            KRESnapshotProcessesMatching(filter.length ? filter : nil, &error);
         if (!list) {
             KREH5GGSetLastErrorLocked(error ?: @"process listing failed");
             KRELogFormat(@"[h5gg] getProcList failed: %@", error ?: @"unknown");
             return NSNull.null;
         }
-        NSString *filter = KREH5GGTrim(KREH5GGStringArg(args, 0));
         NSMutableArray<NSDictionary<NSString *, id> *> *rows =
             [NSMutableArray arrayWithCapacity:list.count];
         for (NSDictionary<NSString *, id> *process in list) {
             NSString *name = process[@"name"] ?: @"?";
             NSNumber *pid = process[@"pid"] ?: @0;
             if ([pid intValue] <= 0) continue;
-            if (filter.length &&
-                ![name isEqualToString:filter] &&
-                ![name localizedCaseInsensitiveContainsString:filter]) {
-                continue;
-            }
-            [rows addObject:@{@"pid": pid, @"name": name}];
+            [rows addObject:@{
+                @"pid": pid,
+                @"name": name,
+                @"uid": process[@"uid"] ?: @0,
+                @"gid": process[@"gid"] ?: @0,
+                @"kaddr": process[@"proc"] ?: @"0x0",
+            }];
         }
         return rows;
     }
@@ -1644,15 +1645,24 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
         }
         NSString *error = nil;
         NSArray<NSDictionary<NSString *, id> *> *list =
-            KRESnapshotProcesses(&error);
+            KRESnapshotProcessesMatching(nil, &error);
         if (!list) {
             KREH5GGSetLastErrorLocked(error ?: @"process listing failed");
             return @NO;
         }
         NSString *foundName = nil;
+        NSNumber *foundUID = @0;
+        NSNumber *foundGID = @0;
+        uint64_t foundKaddr = 0;
         for (NSDictionary<NSString *, id> *process in list) {
             if ([process[@"pid"] intValue] == (int)pid) {
                 foundName = process[@"name"] ?: @"?";
+                foundUID = process[@"uid"] ?: @0;
+                foundGID = process[@"gid"] ?: @0;
+                NSString *kaddrText = process[@"proc"];
+                if ([kaddrText isKindOfClass:NSString.class]) {
+                    KREParseHexUInt64(kaddrText, &foundKaddr);
+                }
                 break;
             }
         }
@@ -1663,7 +1673,9 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
         KREH5GGResetResultsLocked();
         gH5RangesCache = nil;
         gH5RangesPid = 0;
-        KRESetAttachedProcess((pid_t)pid, foundName);
+        KRESetAttachedProcessInfo((pid_t)pid, foundName,
+                                  foundUID.unsignedIntValue,
+                                  foundGID.unsignedIntValue, foundKaddr);
         return @YES;
     }
     if ([cmd isEqualToString:@"h5gg.makeTweak"]) {
@@ -1695,6 +1707,10 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
             @"writeEnabled": @(KREWriteAccessEnabled()),
             @"attachedPid": @(KREAttachedPID()),
             @"attachedName": KREAttachedName() ?: @"",
+            @"attachedUid": @(KREAttachedUID()),
+            @"attachedGid": @(KREAttachedGID()),
+            @"attachedKaddr": [NSString stringWithFormat:@"0x%llx",
+                KREAttachedKaddr()],
             @"kernelBase": @(info.kernelBase),
             @"kernelSlide": @(info.kernelSlide),
             @"resultCount": @(gH5ResultCount),

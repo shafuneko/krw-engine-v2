@@ -223,16 +223,28 @@ struct HomeView: View {
             statusRow("Kernel slide", model.kernelSlide)
             statusRow("Kernel base", model.kernelBase)
             statusRow("Carrier", model.carrier)
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 Text("Target process")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 Spacer(minLength: 8)
-                Text(model.attachedLabel)
-                    .font(.footnote)
-                    .foregroundColor(model.attachedPid > 0 ? .primary : KRWTheme.warning)
-                    .multilineTextAlignment(.trailing)
-                    .textSelection(.enabled)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(model.attachedLabel)
+                        .font(.footnote)
+                        .foregroundColor(model.attachedPid > 0 ? .primary : KRWTheme.warning)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                    if model.attachedPid > 0 {
+                        Text(model.attachedCredentialsLabel)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                        Text(model.attachedKaddrHex)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
                 NavigationLink {
                     ProcessPickerView(model: model, mode: .manual)
                 } label: {

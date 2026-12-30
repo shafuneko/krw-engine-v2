@@ -77,6 +77,10 @@ struct SettingsView: View {
         Section {
             valueRow("Attached", model.attachedLabel,
                      color: model.attachedPid > 0 ? .primary : .secondary)
+            if model.attachedPid > 0 {
+                valueRow("Credentials", model.attachedCredentialsLabel, color: .primary)
+                valueRow("Kernel address", model.attachedKaddrHex, color: .primary)
+            }
             Toggle(isOn: Binding(
                 get: { model.autoAttachEnabled },
                 set: { model.setAutoAttach($0) }
@@ -96,7 +100,7 @@ struct SettingsView: View {
         } header: {
             Text("Target Process")
         } footer: {
-            Text("Auto-attach prefers the last selected process, then game-like process names. If multiple candidates remain, KRW Engine asks you to choose. Manual selection is remembered for the next exploit and defaults to read-only access.")
+            Text("Auto-attach prefers the last selected process, then game-like process names. If multiple candidates remain, KRW Engine asks you to choose. Process rows show pid, uid, gid, and the kernel proc address, with a search filter over all of them. Names use the validated p_comm field with p_name fallback. Manual selection is remembered for the next exploit and defaults to read-only access.")
         }
     }
 

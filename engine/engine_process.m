@@ -3,10 +3,27 @@
 #import "demo_target.h"
 #import "krw.h"
 #import "krw_private.h"
+#import "proc_util.h"
 
 #import <limits.h>
+#import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
+
+// Process credentials on the supported iOS 27 / 24B156 kernels.
+// proc_ro + 0x30 -> ucred; ucred cr_posix starts at +0x18 (cr_uid), with
+// cr_gid == cr_groups[0] at +0x28 (cr_label at +0x78 matches the verified
+// 24B156 profile). If proc_ro/ucred cannot be resolved (e.g. SMR pointer
+// format difference), fall back to struct proc p_uid/p_gid.
+static const uint64_t kKREProcROUcredOffset = 0x30;
+static const uint64_t kKREUcredUIDOffset = 0x18;
+static const uint64_t kKREUcredGIDOffset = 0x28;
+static const uint64_t kKREProcPUIDOffset = 0x28;
+static const uint64_t kKREProcPGIDOffset = 0x2c;
+
+static const NSUInteger kKREProcessMaxResults = 2048;
+static const uint32_t kKREProcessMaxWalk = 16384;
+static const uint32_t kKREProcessMaxPid = 99999;
 
 static NSString *gKREProcessSource = @"none";
 
@@ -48,38 +65,90 @@ static BOOL KREProcReadPointer(uint64_t address, uint32_t bits,
     return YES;
 }
 
-static NSString *KREProcReadName(const RCDemoLayout *layout, uint64_t proc) {
-    NSString *best = nil;
-    NSUInteger bestLength = 0;
-    for (uint32_t index = 0;
-         index < layout->proc_name_count && index < 4; ++index) {
-        uint8_t raw[32] = {0};
-        if (krw_kreadbuf(proc + layout->proc_name[index], raw,
-                         sizeof(raw)) != KRWStatusOK) {
+// Reads and validates one candidate name field. p_comm is a 17-byte
+// MAXCOMLEN+1 buffer (max 16 chars); p_name is a 33-byte buffer (max 32
+// chars). Reading 33 bytes from a p_comm offset is safe: validation stops at
+// the first NUL, before adjacent p_name/padding bytes.
+static NSString *KREProcNameAtOffset(const RCDemoLayout *layout, uint64_t proc,
+                                     uint32_t offset, size_t maxLen,
+                                     NSString *source, NSString **sourceOut) {
+    if (offset == 0) return nil;
+    uint8_t raw[33] = {0};
+    if (krw_kreadbuf(proc + offset, raw, sizeof(raw)) != KRWStatusOK) return nil;
+    size_t length = kreproc_name_valid_length(raw, sizeof(raw), maxLen);
+    if (length == 0) return nil;
+    NSString *name = [[NSString alloc] initWithBytes:raw
+                                              length:length
+                                            encoding:NSUTF8StringEncoding];
+    if (!name.length) return nil;
+    if (sourceOut) *sourceOut = source;
+    return name;
+}
+
+/// p_comm is the always-populated executable name and is the primary source
+/// on iPhone18,3 / 24B156 (p_comm 0x55c, p_name 0x56d). If p_comm is empty or
+/// non-printable, fall back to p_name and then any other resolved candidates.
+static NSString *KREProcReadName(const RCDemoLayout *layout, uint64_t proc,
+                                 NSString **sourceOut) {
+    NSString *name = KREProcNameAtOffset(layout, proc, layout->proc_comm_offset,
+                                         16, @"p_comm", sourceOut);
+    if (name) return name;
+    name = KREProcNameAtOffset(layout, proc, layout->proc_name_offset,
+                               32, @"p_name", sourceOut);
+    if (name) return name;
+    for (uint32_t index = 0; index < layout->proc_name_count && index < 4;
+         ++index) {
+        uint32_t offset = layout->proc_name[index];
+        if (offset == layout->proc_comm_offset ||
+            offset == layout->proc_name_offset) {
             continue;
         }
-        NSUInteger length = strnlen((const char *)raw, sizeof(raw));
-        if (length == 0) continue;
-        BOOL printable = YES;
-        for (NSUInteger i = 0; i < length; ++i) {
-            if (raw[i] < 0x20 || raw[i] > 0x7e) {
-                printable = NO;
-                break;
-            }
-        }
-        if (!printable) continue;
-        if (length > bestLength) {
-            NSString *candidate = [[NSString alloc]
-                initWithBytes:raw
-                       length:length
-                     encoding:NSUTF8StringEncoding];
-            if (candidate.length) {
-                best = candidate;
-                bestLength = length;
-            }
+        name = KREProcNameAtOffset(layout, proc, offset, 32, @"resolved",
+                                   sourceOut);
+        if (name) return name;
+    }
+    if (sourceOut) *sourceOut = @"unknown";
+    return nil;
+}
+
+static BOOL KREProcReadCredentials(const RCDemoLayout *layout, uint64_t proc,
+                                   uint32_t *uidOut, uint32_t *gidOut) {
+    const uint32_t bits = layout->kernel_va_bits;
+    uint32_t uid = 0, gid = 0;
+    BOOL haveCredentials = NO;
+    // 1. Direct calibrated struct proc p_uid/p_gid fields (self-calibrated
+    // against getuid()/getgid() during layout resolution).
+    if (layout->proc_uid_offset != 0 && layout->proc_gid_offset != 0 &&
+        krw_kreadbuf(proc + layout->proc_uid_offset, &uid, sizeof(uid)) ==
+            KRWStatusOK &&
+        krw_kreadbuf(proc + layout->proc_gid_offset, &gid, sizeof(gid)) ==
+            KRWStatusOK) {
+        haveCredentials = YES;
+    }
+    // 2. Credential chain: proc_ro -> p_ucred -> cr_posix (cr_uid/cr_groups[0]).
+    uint64_t procRO = 0, ucred = 0;
+    if (!haveCredentials && layout->proc_ro != 0 &&
+        KREProcReadPointer(proc + layout->proc_ro, bits, &procRO) &&
+        KREProcReadPointer(procRO + kKREProcROUcredOffset, bits, &ucred) &&
+        krw_kreadbuf(ucred + kKREUcredUIDOffset, &uid, sizeof(uid)) ==
+            KRWStatusOK &&
+        krw_kreadbuf(ucred + kKREUcredGIDOffset, &gid, sizeof(gid)) ==
+            KRWStatusOK) {
+        haveCredentials = YES;
+    }
+    // 3. Last-resort XNU struct proc layout offsets for 24B156.
+    if (!haveCredentials) {
+        if (krw_kreadbuf(proc + kKREProcPUIDOffset, &uid, sizeof(uid)) ==
+                KRWStatusOK &&
+            krw_kreadbuf(proc + kKREProcPGIDOffset, &gid, sizeof(gid)) ==
+                KRWStatusOK) {
+            haveCredentials = YES;
         }
     }
-    return best ?: @"?";
+    if (!haveCredentials) return NO;
+    if (uidOut) *uidOut = uid;
+    if (gidOut) *gidOut = gid;
+    return YES;
 }
 
 static NSDictionary<NSString *, id> *KREProcEntry(const RCDemoLayout *layout,
@@ -90,11 +159,18 @@ static NSDictionary<NSString *, id> *KREProcEntry(const RCDemoLayout *layout,
         return nil;
     }
     // kernel_task (pid 0) has no user pmap and is never a valid target.
-    if (pid == 0 || pid > 99999) return nil;
+    if (pid == 0 || pid > kKREProcessMaxPid) return nil;
+    NSString *nameSource = nil;
+    NSString *name = KREProcReadName(layout, proc, &nameSource);
+    uint32_t uid = 0, gid = 0;
+    KREProcReadCredentials(layout, proc, &uid, &gid);
     return @{
         @"pid": @(pid),
-        @"name": KREProcReadName(layout, proc),
+        @"name": name.length ? name : @"?",
+        @"uid": @(uid),
+        @"gid": @(gid),
         @"proc": [NSString stringWithFormat:@"0x%llx", proc],
+        @"nameSource": nameSource ?: @"unknown",
     };
 }
 
@@ -123,14 +199,14 @@ KREWalkAllProc(const RCDemoLayout *layout) {
         uint32_t prevPid = UINT32_MAX;
         if (krw_kreadbuf(prev + layout->proc_pid, &prevPid,
                          sizeof(prevPid)) != KRWStatusOK ||
-            prevPid > 99999) {
+            prevPid > kKREProcessMaxPid) {
             break;
         }
         // The list head's le_prev points at &allproc, whose following bytes
-        // can look like a plausible PID. Require a printable proc name so the
-        // sentinel is never accepted as a process entry.
-        NSString *prevName = KREProcReadName(layout, prev);
-        if (!prevName.length || [prevName isEqualToString:@"?"]) break;
+        // can look like a plausible PID. Require a valid printable proc name
+        // (p_comm or p_name fallback) so the sentinel is never accepted.
+        NSString *prevName = KREProcReadName(layout, prev, NULL);
+        if (!prevName.length) break;
         head = prev;
     }
 
@@ -138,7 +214,7 @@ KREWalkAllProc(const RCDemoLayout *layout) {
         [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     uint64_t proc = head;
-    for (unsigned step = 0; step < 16384 && proc; ++step) {
+    for (uint32_t step = 0; step < kKREProcessMaxWalk && proc; ++step) {
         NSString *key = [NSString stringWithFormat:@"%llu", proc];
         if ([seen containsObject:key]) break;
         [seen addObject:key];
@@ -201,9 +277,38 @@ KREWalkPIDHash(const RCDemoLayout *layout) {
     return out.count ? out : nil;
 }
 
+static uint64_t KREProcEntryKaddr(NSDictionary<NSString *, id> *entry) {
+    NSString *hex = entry[@"proc"];
+    if (![hex isKindOfClass:NSString.class] || hex.length == 0) return 0;
+    return strtoull(hex.UTF8String, NULL, 0);
+}
+
 static NSArray<NSDictionary<NSString *, id> *> *
-KRESortProcesses(NSArray<NSDictionary<NSString *, id> *> *list) {
-    return [list sortedArrayUsingComparator:^NSComparisonResult(id leftObj,
+KREFilterAndSortProcesses(NSArray<NSDictionary<NSString *, id> *> *list,
+                          NSString *search) {
+    NSString *trimmed = @"";
+    if ([search isKindOfClass:NSString.class]) {
+        trimmed = [search stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    }
+    const char *searchText = trimmed.length ? trimmed.UTF8String : NULL;
+    NSMutableArray<NSDictionary<NSString *, id> *> *out =
+        [NSMutableArray arrayWithCapacity:MIN(list.count,
+                                             kKREProcessMaxResults)];
+    for (NSDictionary<NSString *, id> *entry in list) {
+        NSString *name = entry[@"name"] ?: @"?";
+        uint32_t pid = [entry[@"pid"] unsignedIntValue];
+        uint32_t uid = [entry[@"uid"] unsignedIntValue];
+        uint32_t gid = [entry[@"gid"] unsignedIntValue];
+        uint64_t kaddr = KREProcEntryKaddr(entry);
+        if (!kreproc_matches_search(name.UTF8String, pid, uid, gid, kaddr,
+                                    searchText)) {
+            continue;
+        }
+        [out addObject:entry];
+        if (out.count >= kKREProcessMaxResults) break;
+    }
+    return [out sortedArrayUsingComparator:^NSComparisonResult(id leftObj,
                                                                 id rightObj) {
         NSDictionary<NSString *, id> *left = leftObj;
         NSDictionary<NSString *, id> *right = rightObj;
@@ -216,8 +321,9 @@ KRESortProcesses(NSArray<NSDictionary<NSString *, id> *> *list) {
 }
 
 NSArray<NSDictionary<NSString *, id> *> *
-KRESnapshotProcesses(NSString **error) {
+KRESnapshotProcessesMatching(NSString *search, NSString **error) {
     gKREProcessSource = @"none";
+    if (error) *error = nil;
     if (!krw_is_ready()) {
         if (error) *error = @"KRW is not initialized";
         return nil;
@@ -243,7 +349,12 @@ KRESnapshotProcesses(NSString **error) {
         }
         return nil;
     }
-    return KRESortProcesses(list);
+    return KREFilterAndSortProcesses(list, search) ?: @[];
+}
+
+NSArray<NSDictionary<NSString *, id> *> *
+KRESnapshotProcesses(NSString **error) {
+    return KRESnapshotProcessesMatching(nil, error);
 }
 
 NSString *KREProcessSnapshotSource(void) {

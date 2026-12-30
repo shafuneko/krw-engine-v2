@@ -30,6 +30,16 @@ typedef struct {
     uint32_t proc_ro_task;
     uint32_t proc_name_count;
     uint32_t proc_name[4];
+    // Explicitly classified name fields: p_comm is the always-populated short
+    // executable name (17 bytes, 0x55c on iPhone18,3 / 24B156); p_name is the
+    // longer mutable name (33 bytes, 0x56d on the same kernel).
+    uint32_t proc_comm_offset;
+    uint32_t proc_name_offset;
+    // Calibrated struct proc p_uid/p_gid offsets (validated against this
+    // process's getuid()/getgid()). Zero when calibration was inconclusive;
+    // readers then use proc_ro->p_ucred or the 24B156 fallback layout.
+    uint32_t proc_uid_offset;
+    uint32_t proc_gid_offset;
 
     uint32_t task_threads;
     uint32_t task_itk_space;

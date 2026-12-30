@@ -21,8 +21,18 @@ FOUNDATION_EXPORT NSNotificationName const KREAttachDidChangeNotification;
 /// Shared attached-process state (used by the native UI, H5GG JS context, and MCP).
 FOUNDATION_EXPORT void KRESetAttachedProcess(pid_t pid,
                                              NSString * _Nullable name);
+/// Extended attach setter used by process selection: records uid, gid and the
+/// kernel proc address alongside pid/name for MCP/status display.
+FOUNDATION_EXPORT void KRESetAttachedProcessInfo(pid_t pid,
+                                                 NSString * _Nullable name,
+                                                 uint32_t uid,
+                                                 uint32_t gid,
+                                                 uint64_t kaddr);
 FOUNDATION_EXPORT pid_t KREAttachedPID(void);
 FOUNDATION_EXPORT NSString *KREAttachedName(void);
+FOUNDATION_EXPORT uint32_t KREAttachedUID(void);
+FOUNDATION_EXPORT uint32_t KREAttachedGID(void);
+FOUNDATION_EXPORT uint64_t KREAttachedKaddr(void);
 FOUNDATION_EXPORT NSString *KREEngineVersion(void);
 
 /// Runs KASLR recovery + the Terminus exploit + live 42-bit layout resolution +
@@ -46,9 +56,13 @@ FOUNDATION_EXPORT NSString *KREKernelBaseText(void);
 FOUNDATION_EXPORT NSString *KRECarrierText(void);
 
 /// Kernel R/W process enumeration (allproc list, PID hash fallback). kernel_task
-/// (pid 0) is excluded.
+/// (pid 0) is excluded. Entries include pid, name, uid, gid, proc (kaddr), and
+/// nameSource.
 FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
 KREListProcesses(NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
+KREListProcessesMatching(NSString * _Nullable search,
+                         NSString * _Nullable * _Nullable error);
 
 /// Process memory read/write through the target task's page tables and the
 /// 42-bit physical aperture. Writes are refused while the write gate is closed.

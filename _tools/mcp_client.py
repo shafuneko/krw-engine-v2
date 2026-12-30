@@ -113,6 +113,19 @@ def main():
     status, _, result = call_tool(args.url, args.token, 6, "list_processes")
     check("list_processes", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
+    if result is not None and not result[1]:
+        try:
+            rows = json.loads(result[0])
+            has_fields = bool(rows) and all(
+                key in rows[0] for key in ("pid", "name", "uid", "gid", "kaddr"))
+            check("list_processes includes uid/gid/kaddr", has_fields,
+                  f"sample={rows[:1]}")
+        except Exception as error:  # noqa: BLE001 - smoke test diagnostics
+            check("list_processes JSON", False, f"error={error}")
+    status, _, result = call_tool(args.url, args.token, 106, "list_processes",
+                                  {"search": "SpringBoard"})
+    check("list_processes search filter", status == 200 and result is not None and not result[1],
+          f"status={status} result={result}")
 
     status, _, result = call_tool(args.url, args.token, 7, "eval_js", {
         "code": "JSON.stringify({pid: pid, regions: h5gg.getRangesList().length, ver: h5gg_internel_version, require: h5gg.require(7.9)})",

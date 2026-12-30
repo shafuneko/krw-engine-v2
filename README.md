@@ -39,7 +39,7 @@ The old app grew into a WKWebView-in-app shell with duplicated settings and debu
 
 ## Settings (engine settings only)
 
-1. **Target Process** — auto-attach (default ON): last selected process, then game-like name hints, then remaining app-like candidates. If more than one candidate remains, the app opens a chooser sheet. Manual picker is searchable/refreshable and remembers the selection.
+1. **Target Process** — auto-attach (default ON): last selected process, then game-like name hints, then remaining app-like candidates. If more than one candidate remains, the app opens a chooser sheet. Manual picker rows show name, pid, uid, gid, and kernel `proc` address, with search over all of them (plus refresh); selection is remembered, including uid/gid/kaddr for status.
 2. **Memory** — read-only default ON; write opt-in toggle runs the readback self-test.
 3. **Background** — keep-alive (default ON): after a successful exploit, plays a silent `AVAudioSession` `.playback` + `.mixWithOthers` loop with `UIBackgroundModes audio`. When OFF, backgrounding stops the MCP server and deinitializes KRW.
 4. **Overlay (Phase 2)** — floating icon ON/OFF, icon position, menu initial size. Stored now; no overlay code runs in Phase 1.
@@ -52,7 +52,9 @@ The old app grew into a WKWebView-in-app shell with duplicated settings and debu
 
 - **Terminus/KRW** (`sources/kaslr`, `sources/krw`, `third_party/libgrabkernel2`, `third_party/partial`): unchanged from v0.6, including the **Xcode 26.6 / iOS 26.5 SDK `HOST_VM_INFO64` workaround**. Upstream Terminus asserts the iOS 27 SDK constants (`HOST_VM_INFO64_COUNT == 0x68`, `sizeof(vm_statistics64_data_t) == 0x1a0`); this repo's `krw_ane_read.m` / `krw_bulk.m` pass an explicit `0x1a0`-byte buffer and `0x68` count to `host_statistics64` instead of using SDK constants. Builds on `macos-latest` (Xcode 26.6 / iOS 26.5 SDK) against an iOS 27 kernel target.
 - **Process memory** (`engine/engine_mem.m`): `proc → proc_ro → task → task->map (+0x28) → vm_map->pmap (+0x58) → pmap root (+0/+8)`, 16 KiB 3-level walk; 42-bit supports L1 masks `0x3f`/`0x07`, L2 32 MiB blocks, and 4-bit MTE tag preservation. Physical aperture ranges map target pages to kernel VA. pmap root candidates: stored root VA normalized for 42-bit tags (preserving low offset), raw root PA aperture alias (low offset kept), and 16 KiB-aligned root PA alias. Fails closed on invalid descriptors. `engine/pm_walk.c` hosts tests for these paths.
-- **Process listing** (`engine/engine_process.m`): allproc walk from `self` via `le_prev`, PID-hash fallback; `kernel_task` (pid 0) is excluded.
+- **Process listing** (`engine/engine_process.m`, helpers in `engine/proc_util.c`): allproc walk from `self` via `le_prev`, PID-hash fallback; `kernel_task` (pid 0) is excluded; results are capped at 2048. Each row carries `pid`, `name`, `uid`, `gid`, `proc` (kernel `kaddr`, 0x-prefixed hex), and `nameSource`. Search is a case-insensitive substring filter over name, pid, uid, gid, and kaddr (with or without `0x`).
+  - **Name fields**: `p_comm` (17-byte executable name) is primary on iPhone18,3 / 24B156; `p_name` (33-byte mutable name) is fallback. Both fields are calibrated against the app's own libproc name at layout resolution (`p_comm = 0x55c`, `p_name = 0x56d` on this kernel; dynamic `self` name discovery remains as fallback). Name validation rejects empty leading bytes, non-printable ASCII, unterminated fields, and overlong fields before falling back (`engine/proc_util.c` host-tested).
+  - **Credentials**: layout resolution calibrates `struct proc` `p_uid`/`p_gid` offsets by matching this process's own `getuid()`/`getgid()` pair; per-process reads use those direct fields first. If calibration was inconclusive, the reader falls back to `proc_ro (+0x18) → p_ucred (+0x30) → cr_uid (+0x18)` and `cr_gid = cr_groups[0] (+0x28)` (`cr_label` at ucred `+0x78` matches the verified 24B156 profile), then to the XNU `p_uid`/`p_gid` (`+0x28`/`+0x2c`) layout.
 - **Layout** (`engine/demo_target.m`): resolves the live 42-bit Duo layout from the kernel's PID hash descriptor; no machine/build hardcoding.
 - **H5GG engine** (`engine/h5gg_engine.m`): types I8/U8/I16/U16/I32/U32/I64/U64/F32/F64, exact or range `a~b`/`a～b`, float tolerance, `searchNumber` (first scan then refine), explicit `next`, `searchNearby`, `getValue`, `setValue`, `editAll`, `getResults`, `getResultsCount`, `clearResults`, `setFloatTolerance`, `getRangesList` (Mach-O header scan → segments/LC_ID_DYLIB), `getProcList`, `setTargetProc`, `getLocalScripts`. Scan budget default 16 MiB, max 256 MiB, 90 s limit, 200k candidate cap, 10k `getResults` page limit. Only writable regions are scanned; offsets are aligned to the value size.
 
@@ -78,9 +80,9 @@ The old app grew into a WKWebView-in-app shell with duplicated settings and debu
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `engine_status` | — | Phase/stage, KRW ready, kernel base/slide, carrier, attached pid/name, write mode, scan budget/count, MCP state, summary/failure |
-| `list_processes` | — | `[{pid, name}]` from allproc (kernel_task excluded) |
-| `attach` | `{pid?, name?}` | Attach by pid or name (exact then case-insensitive; duplicate name requires pid). Clears scan results |
+| `engine_status` | — | Phase/stage, KRW ready, kernel base/slide, carrier, attached pid/name/uid/gid/kaddr, write mode, scan budget/count, MCP state, summary/failure |
+| `list_processes` | `{search?}` | `[{pid, name, uid, gid, kaddr, nameSource}]` from allproc (kernel_task excluded). Optional case-insensitive substring search over name/pid/uid/gid/kaddr |
+| `attach` | `{pid?, name?}` | Attach by pid or name (exact then case-insensitive; duplicate name requires pid). Records uid/gid/kaddr and clears scan results |
 | `list_regions` | `{pid?}` | vm_map regions + Mach-O modules `{pid, regions:[...], modules:[...]}` |
 | `read_memory` | `{addr, length, pid?}` | Hex + ASCII dump (1..65536 bytes) |
 | `write_memory` | `{addr, hexdata, pid?}` | Write bytes with readback verification; refused while read-only |
@@ -149,6 +151,7 @@ Workflow: `.github/workflows/build.yml` — on push to `main`, pull requests, an
 2. Host tests **before** the Xcode build:
    - `clang -std=c11 -Wall -Wextra -Iengine engine/pm_walk.c _tools/pm_walk_test.c`
    - `clang -std=c11 -Wall -Wextra -Iengine engine/hud_stage.c _tools/hud_stage_test.c`
+   - `clang -std=c11 -Wall -Wextra -Iengine engine/proc_util.c _tools/proc_util_test.c` (name validation + search filter)
 3. `xcodebuild` Release, `iphoneos`, generic iOS device, code signing disabled, `ARCHS=arm64e`.
 4. Packages unsigned `KRWEngine.ipa`, verifies `com.shafuneko.krwengine` / version `2.0.0` / `KRW Engine`, checks 12 `.hwx` templates and H5GG assets, computes SHA256, uploads artifact `KRWEngine-ipa`, and on `main` publishes/updates GitHub Release `main-latest` with `KRWEngine.ipa` + `KRWEngine.ipa.sha256`.
 5. Run URL, Release URL, and SHA256 are reported in the workflow summary and release notes.
@@ -160,6 +163,7 @@ Local project generation (if you change file lists): `python _tools/gen_xcodepro
 - **No real-device test was possible in this build environment** (Windows, no Xcode/iOS device). Compilation and host unit tests are verified in GitHub Actions; all on-device behavior below remains unverified.
 - Terminus exploit on iPhone 18,3 / 24B156: upstream supports iOS 27 ANE/socket primitives and v0.6 logs showed success on the target device family, but the v2 rebuild's actual runtime must be validated by the owner. First run may need network for the exact kernelcache; a reboot is recommended between failed exploit attempts.
 - Process-memory walk, allproc listing, region/module listing, scanner timing/budgets, and 42-bit MTE/tag paths on the real kernel: host mocks pass; real-device results were not checked in Phase 1.
+- Process-list uid/gid/kaddr and p_comm/p_name fallback: both the `p_comm 0x55c`/`p_name 0x56d` calibration and the ucred offsets (`p_ucred 0x30`, `cr_uid 0x18`, `cr_gid 0x28`) are from the iPhone18,3 / 24B156 profile and XNU layout; the host tests cover validation/search logic only, so live-device verification is still required.
 - Auto-attach heuristics (blocklist, hints, candidate filtering) may need tuning for the owner's game process name.
 - Keep-alive silent audio in background, MCP server continuity over Wi-Fi, iOS Local Network permission prompt, background watchdog/thermal/battery behavior: unverified.
 - Real MCP client connectivity (curl/Python/Claude etc.) over LAN: the JSON-RPC handler is compiled, but no live device run was performed. `_tools/mcp_client.py` is provided for owner validation.
@@ -174,6 +178,10 @@ Local project generation (if you change file lists): `python _tools/gen_xcodepro
 - SpringBoard injected GlobalView-style overlay (pending `krw-tweak-poc` results): 56×56 right-center floating icon, tap opens/closes floating H5GG HTML mod menu, long-press confirm (Respring / End overlay / Cancel), touch-through HUD/ESP, `h5gg.*` / `h5gg.hud.*`, `hud_*` MCP tools.
 - Overlay status and Phase 2 preference application.
 - RemoteCall (`duo_milestone.m`, `duo_worker_io.m`, `hud_stage.c`) is intentionally not compiled in Phase 1; the old verified implementations remain in the `shafuneko/krw-engine` history and will be ported after the PoC decides the injection method.
+
+### Backlog after Phase 1 core (not implemented)
+
+- **MCP computer-use tools** (owner proposal): `screenshot` (base64 PNG image content via a SpringBoard RemoteCall/private capture path or self-app+overlay composition), `tap(x,y)` / `swipe(x1,y1,x2,y2,ms)` / `long_press` (HID event injection, e.g. IOHIDEventSystemClientDispatchEvent from the app or SpringBoard RemoteCall; entitlement considerations), `type_text`, `press_home`, `launch_app(bundle_id)`, and `screen_size`. These require the Phase 2 RemoteCall/SpringBoard infrastructure, should be gated by an MCP setting default OFF under token auth, and are intentionally left for the next stage.
 
 ## Licenses / credits
 

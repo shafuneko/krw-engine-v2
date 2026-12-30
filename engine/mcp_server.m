@@ -502,8 +502,10 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Exploit stage/status, kernel base/slide, carrier, attached process, write mode, scan state, and MCP info.",
             @{}, @[]),
         KREMCPTool(@"list_processes",
-            @"List running processes via kernel R/W allproc walk (kernel_task is excluded).",
-            @{}, @[]),
+            @"List running processes via kernel R/W allproc walk (kernel_task is excluded). Each entry has pid, name, uid, gid, kaddr, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, or kaddr.",
+            @{@"search": @{@"type": @"string",
+                  @"description": @"Optional substring filter (name, pid, uid, gid, or kaddr)"}},
+            @[]),
         KREMCPTool(@"attach",
             @"Attach to a process by pid or name. Memory/scan tools then default to it.",
             @{@"pid": @{@"type": @"integer"},
@@ -630,6 +632,10 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             @"carrier": KRECarrierText() ?: @"-",
             @"attachedPid": @(KREAttachedPID()),
             @"attachedName": KREAttachedName() ?: @"",
+            @"attachedUid": @(KREAttachedUID()),
+            @"attachedGid": @(KREAttachedGID()),
+            @"attachedKaddr": [NSString stringWithFormat:@"0x%llx",
+                KREAttachedKaddr()],
             @"writeEnabled": @(KREWriteAccessEnabled()),
             @"readOnly": @(!KREWriteAccessEnabled()),
             @"scanBudget": @(KREH5GGScanBudget()),
@@ -649,8 +655,9 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             return KREMCPText(@"KRW is not ready; run Run Exploit first.", YES);
         }
         NSString *error = nil;
+        NSString *search = KREMCPStringArg(arguments, @"search");
         NSArray<NSDictionary<NSString *, id> *> *list =
-            KRESnapshotProcesses(&error);
+            KREListProcessesMatching(search, &error);
         if (!list) {
             *isErrorOut = YES;
             return KREMCPText(error ?: @"process listing failed", YES);
@@ -658,8 +665,14 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
         NSMutableArray *rows = [NSMutableArray arrayWithCapacity:list.count];
         for (NSDictionary<NSString *, id> *process in list) {
             if ([process[@"pid"] intValue] <= 0) continue;
-            [rows addObject:@{@"pid": process[@"pid"] ?: @0,
-                              @"name": process[@"name"] ?: @"?"}];
+            [rows addObject:@{
+                @"pid": process[@"pid"] ?: @0,
+                @"name": process[@"name"] ?: @"?",
+                @"uid": process[@"uid"] ?: @0,
+                @"gid": process[@"gid"] ?: @0,
+                @"kaddr": process[@"proc"] ?: @"0x0",
+                @"nameSource": process[@"nameSource"] ?: @"unknown",
+            }];
         }
         return KREMCPJSONResult(rows, NO);
     }
@@ -670,7 +683,7 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
         }
         NSString *error = nil;
         NSArray<NSDictionary<NSString *, id> *> *list =
-            KRESnapshotProcesses(&error);
+            KREListProcessesMatching(nil, &error);
         if (!list) {
             *isErrorOut = YES;
             return KREMCPText(error ?: @"process listing failed", YES);
@@ -729,10 +742,24 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             return KREMCPText(@"kernel_task (pid 0) is not supported", YES);
         }
         NSString *foundName = match[@"name"] ?: @"?";
+        NSNumber *foundUID = match[@"uid"] ?: @0;
+        NSNumber *foundGID = match[@"gid"] ?: @0;
+        NSString *foundKaddrText = match[@"proc"] ?: @"0x0";
+        uint64_t foundKaddr = 0;
+        KREParseHexUInt64(foundKaddrText, &foundKaddr);
         KREH5GGClearResults();
-        KRESetAttachedProcess((pid_t)pid, foundName);
-        KRELogFormat(@"[mcp] attach pid=%d name=%@", pid, foundName);
-        return KREMCPJSONResult(@{@"pid": @(pid), @"name": foundName}, NO);
+        KRESetAttachedProcessInfo((pid_t)pid, foundName,
+                                  foundUID.unsignedIntValue,
+                                  foundGID.unsignedIntValue, foundKaddr);
+        KRELogFormat(@"[mcp] attach pid=%d name=%@ uid=%@ gid=%@ kaddr=%@",
+            pid, foundName, foundUID, foundGID, foundKaddrText);
+        return KREMCPJSONResult(@{
+            @"pid": @(pid),
+            @"name": foundName,
+            @"uid": foundUID,
+            @"gid": foundGID,
+            @"kaddr": foundKaddrText,
+        }, NO);
     }
     if ([toolName isEqualToString:@"list_regions"]) {
         if (!KREExploitReady()) {
