@@ -117,10 +117,9 @@ def main():
         try:
             rows = json.loads(result[0])
             has_fields = bool(rows) and all(
-                key in rows[0] for key in ("pid", "name", "uid", "gid", "ppid",
-                                           "kaddr", "path", "pathSource",
-                                           "bundleIdentifier", "displayName"))
-            check("list_processes includes identity/path fields", has_fields,
+                key in rows[0] for key in ("pid", "name", "uid", "gid", "kaddr",
+                                           "nameSource"))
+            check("list_processes includes lightweight fields", has_fields,
                   f"sample={rows[:1]}")
         except Exception as error:  # noqa: BLE001 - smoke test diagnostics
             check("list_processes JSON", False, f"error={error}")

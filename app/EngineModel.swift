@@ -56,45 +56,11 @@ struct KRWProcessRow: Identifiable, Equatable {
     let name: String
     let uid: UInt32
     let gid: UInt32
-    let ppid: UInt32
     let kaddr: UInt64
-    let path: String
-    let pathSource: String
-    let bundleIdentifier: String
-    let displayName: String
     let nameSource: String
     var id: Int32 { pid }
     var kaddrHex: String { "0x" + String(kaddr, radix: 16) }
-    var credentialsLabel: String {
-        ppid > 0 ? "pid \(pid) · ppid \(ppid) · uid \(uid) · gid \(gid)"
-                 : "pid \(pid) · uid \(uid) · gid \(gid)"
-    }
-    var hasBundleInfo: Bool { !bundleIdentifier.isEmpty || !displayName.isEmpty }
-    var displayTitle: String {
-        if !displayName.isEmpty && !bundleIdentifier.isEmpty &&
-            displayName.caseInsensitiveCompare(bundleIdentifier) != .orderedSame {
-            return "\(displayName) — \(bundleIdentifier)"
-        }
-        if !displayName.isEmpty { return displayName }
-        if !bundleIdentifier.isEmpty { return bundleIdentifier }
-        return name
-    }
-    func withDetails(_ details: KRWProcessDetails) -> KRWProcessRow {
-        KRWProcessRow(pid: pid, name: name, uid: uid, gid: gid,
-                      ppid: details.ppid, kaddr: kaddr, path: details.path,
-                      pathSource: details.pathSource,
-                      bundleIdentifier: details.bundleIdentifier,
-                      displayName: details.displayName,
-                      nameSource: nameSource)
-    }
-}
-
-struct KRWProcessDetails: Equatable {
-    let ppid: UInt32
-    let path: String
-    let pathSource: String
-    let bundleIdentifier: String
-    let displayName: String
+    var credentialsLabel: String { "pid \(pid) · uid \(uid) · gid \(gid)" }
 }
 
 struct KRWScriptRow: Identifiable, Equatable {
@@ -131,9 +97,6 @@ final class EngineModel: ObservableObject {
 
     @Published var processes: [KRWProcessRow] = []
     @Published var processError = ""
-    @Published private(set) var lastAttachPid: Int32 = 0
-    @Published private(set) var lastAttachName = ""
-    @Published var processDetailsEnabled = true
 
     // MARK: Memory write gate
 
@@ -215,11 +178,6 @@ final class EngineModel: ObservableObject {
         deviceSummary = KREDeviceSummary()
         exploitSummary = KREExploitSummary()
 
-        lastAttachPid = Int32(defaults.integer(forKey: "KRWLastAttachPid"))
-        lastAttachName = defaults.string(forKey: "KRWLastAttachName") ?? ""
-        if defaults.object(forKey: "KRWProcessDetailsEnabled") != nil {
-            processDetailsEnabled = defaults.bool(forKey: "KRWProcessDetailsEnabled")
-        }
         if defaults.object(forKey: "KRWKeepAlive") != nil {
             keepAliveEnabled = defaults.bool(forKey: "KRWKeepAlive")
         }
@@ -491,18 +449,10 @@ final class EngineModel: ObservableObject {
               pid > 0, !name.isEmpty else { return nil }
         let uid = (item["uid"] as? NSNumber)?.uint32Value ?? 0
         let gid = (item["gid"] as? NSNumber)?.uint32Value ?? 0
-        let ppid = (item["ppid"] as? NSNumber)?.uint32Value ?? 0
         let kaddr = parseKaddr(item["proc"] as? String)
-        let path = (item["path"] as? String) ?? ""
-        let pathSource = (item["pathSource"] as? String) ?? ""
-        let bundleIdentifier = (item["bundleIdentifier"] as? String) ?? ""
-        let displayName = (item["displayName"] as? String) ?? ""
         let source = (item["nameSource"] as? String) ?? "unknown"
         return KRWProcessRow(pid: pid, name: name, uid: uid, gid: gid,
-                             ppid: ppid, kaddr: kaddr, path: path,
-                             pathSource: pathSource,
-                             bundleIdentifier: bundleIdentifier,
-                             displayName: displayName, nameSource: source)
+                             kaddr: kaddr, nameSource: source)
     }
 
     func selectProcess(_ row: KRWProcessRow) {
@@ -520,18 +470,9 @@ final class EngineModel: ObservableObject {
         let defaults = UserDefaults.standard
         defaults.set(Int(row.pid), forKey: "KRWLastAttachPid")
         defaults.set(row.name, forKey: "KRWLastAttachName")
-        defaults.set(Int(row.uid), forKey: "KRWLastAttachUID")
-        defaults.set(Int(row.gid), forKey: "KRWLastAttachGID")
-        defaults.set(row.kaddrHex, forKey: "KRWLastAttachKaddr")
-        defaults.set(row.path, forKey: "KRWLastAttachPath")
-        defaults.set(row.bundleIdentifier, forKey: "KRWLastAttachBundleID")
-        lastAttachPid = row.pid
-        lastAttachName = row.name
         refreshAttach()
         processError = ""
-        let appDetail = row.hasBundleInfo ?
-            " app=\(row.displayName) bundle=\(row.bundleIdentifier)" : ""
-        let detail = "uid \(row.uid) gid \(row.gid) ppid \(row.ppid) kaddr \(row.kaddrHex) nameSource \(row.nameSource) path \(row.path.isEmpty ? "-" : row.path)\(appDetail)"
+        let detail = "uid \(row.uid) gid \(row.gid) kaddr \(row.kaddrHex) nameSource \(row.nameSource)"
         KRELogWrite("[attach] selected \(row.name) (pid \(row.pid)) \(detail)")
     }
 
@@ -565,46 +506,6 @@ final class EngineModel: ObservableObject {
                         self.processError = message ?? "process list failed"
                     }
                     KRELogFootprint("process-list-updated")
-                }
-            }
-        }
-    }
-
-    func setProcessDetailsEnabled(_ enabled: Bool) {
-        processDetailsEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "KRWProcessDetailsEnabled")
-        KRELogWrite("[process] lazy details on row tap \(enabled ? "ON" : "OFF (lightweight only)")")
-    }
-
-    /// Lazily fetches metadata for ONE tapped process row. No bulk metadata is
-    /// ever requested for the picker list.
-    func loadProcessDetails(for row: KRWProcessRow,
-                            completion: @escaping (KRWProcessDetails?, String?) -> Void) {
-        let includeAppInfo = processDetailsEnabled
-        KRELogFootprint("detail-request-start")
-        workQueue.async { [weak self] in
-            autoreleasepool {
-                var error: NSString?
-                let dict = KREProcessDetailsForProcess(
-                    row.pid, row.kaddr, row.name, includeAppInfo, &error)
-                var details: KRWProcessDetails?
-                if let dict {
-                    details = KRWProcessDetails(
-                        ppid: (dict["ppid"] as? NSNumber)?.uint32Value ?? 0,
-                        path: (dict["path"] as? String) ?? "",
-                        pathSource: (dict["pathSource"] as? String) ?? "",
-                        bundleIdentifier: (dict["bundleIdentifier"] as? String) ?? "",
-                        displayName: (dict["displayName"] as? String) ?? "")
-                }
-                let message = error.map { $0 as String } ??
-                    (details == nil ? "detail lookup failed" : nil)
-                DispatchQueue.main.async {
-                    if let details, let self,
-                       let index = self.processes.firstIndex(where: { $0.pid == row.pid }) {
-                        self.processes[index] = self.processes[index].withDetails(details)
-                    }
-                    KRELogFootprint("detail-request-done")
-                    completion(details, message)
                 }
             }
         }

@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "T000000000000000000000A9"
+               BlueprintIdentifier = "T000000000000000000000A3"
                BuildableName = "KRWEngine.app"
                BlueprintName = "KRWEngine"
                ReferencedContainer = "container:KRWEngine.xcodeproj">
@@ -44,7 +44,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "T000000000000000000000A9"
+            BlueprintIdentifier = "T000000000000000000000A3"
             BuildableName = "KRWEngine.app"
             BlueprintName = "KRWEngine"
             ReferencedContainer = "container:KRWEngine.xcodeproj">
@@ -61,7 +61,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "T000000000000000000000A9"
+            BlueprintIdentifier = "T000000000000000000000A3"
             BuildableName = "KRWEngine.app"
             BlueprintName = "KRWEngine"
             ReferencedContainer = "container:KRWEngine.xcodeproj">

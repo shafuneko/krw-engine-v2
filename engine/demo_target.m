@@ -453,8 +453,6 @@ static BOOL RCResolveProcNames(RCDemoLayout *layout, NSString **error)
                    idBytes, sizeof(idBytes))) {
             uint32_t selfUID = (uint32_t)getuid();
             uint32_t selfGID = (uint32_t)getgid();
-            uint32_t selfPPID = (uint32_t)getppid();
-            uint32_t firstPPIDMatch = 0;
             for (uint32_t offset = 0;
                  offset + 8 <= sizeof(idBytes); offset += 4) {
                 uint32_t uid = 0, gid = 0;
@@ -466,23 +464,6 @@ static BOOL RCResolveProcNames(RCDemoLayout *layout, NSString **error)
                         RCProcIDSearchStart + offset + sizeof(uid);
                     break;
                 }
-            }
-            // p_ppid is adjacent to p_pgrpid/p_uid near the start of struct
-            // proc; calibrate it independently against our own getppid().
-            for (uint32_t offset = 0;
-                 offset + 4 <= sizeof(idBytes); offset += 4) {
-                uint32_t value = 0;
-                memcpy(&value, idBytes + offset, sizeof(value));
-                uint32_t fieldOffset = RCProcIDSearchStart + offset;
-                if (value == selfPPID &&
-                    fieldOffset != layout->proc_uid_offset &&
-                    fieldOffset != layout->proc_gid_offset) {
-                    firstPPIDMatch = fieldOffset;
-                    break;
-                }
-            }
-            if (firstPPIDMatch != 0) {
-                layout->proc_ppid_offset = firstPPIDMatch;
             }
         }
     }

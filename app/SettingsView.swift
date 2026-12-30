@@ -81,23 +81,6 @@ struct SettingsView: View {
                 valueRow("Credentials", model.attachedCredentialsLabel, color: .primary)
                 valueRow("Kernel address", model.attachedKaddrHex, color: .primary)
             }
-            if model.lastAttachPid > 0 {
-                valueRow("Last selected",
-                         "\(model.lastAttachName.isEmpty ? "?" : model.lastAttachName) (pid \(model.lastAttachPid))")
-            }
-            Toggle(isOn: Binding(
-                get: { model.processDetailsEnabled },
-                set: { model.setProcessDetailsEnabled($0) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Fetch details on row tap (experimental)")
-                    Text(model.processDetailsEnabled
-                         ? "Picker is lightweight; tapping a row loads path/app info for that process only."
-                         : "OFF: pid/name/uid/gid/kaddr only; tapping a row attaches directly.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
             NavigationLink {
                 ProcessPickerView(model: model)
             } label: {
@@ -111,7 +94,7 @@ struct SettingsView: View {
         } header: {
             Text("Target Process")
         } footer: {
-            Text("No automatic attachment: Run Exploit and app launch never select or attach a target; you must pick one manually here. The picker opens with a lightweight pid/name/uid/gid/kaddr list and never bulk-loads paths or app metadata. With lazy details ON, tapping a row fetches path, app name/bundle id, and ppid for that single process and shows an Attach button. Turn it OFF for a metadata-free fallback where tapping a row attaches directly. The last selection is only highlighted for convenience.")
+            Text("No automatic attachment: Run Exploit and app launch never select or attach a target; you must pick one manually here. The lightweight picker lists pid, name, uid, gid, kernel kaddr, and nameSource; search covers those fields and tapping a row attaches immediately. Selection defaults to read-only access.")
         }
     }
 

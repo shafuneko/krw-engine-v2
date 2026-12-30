@@ -40,8 +40,6 @@ typedef struct {
     // readers then use proc_ro->p_ucred or the 24B156 fallback layout.
     uint32_t proc_uid_offset;
     uint32_t proc_gid_offset;
-    // Calibrated struct proc p_ppid offset (validated against getppid()).
-    uint32_t proc_ppid_offset;
 
     uint32_t task_threads;
     uint32_t task_itk_space;
