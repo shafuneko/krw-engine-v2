@@ -465,6 +465,9 @@ final class EngineModel: ObservableObject {
             KRELogWrite("[attach] ignored invalid row pid=\(row.pid) name=\(row.name)")
             return
         }
+        // Simple picker path: attach only, no path/app metadata lookup.
+        KRELogFootprint("attach-start")
+        KRELogWrite("[attach] phase=attach start pid=\(row.pid) lightweightOnly=1")
         KREH5GGClearResults()
         KRESetAttachedProcessInfo(row.pid, row.name, row.uid, row.gid, row.kaddr)
         let defaults = UserDefaults.standard
@@ -473,7 +476,8 @@ final class EngineModel: ObservableObject {
         refreshAttach()
         processError = ""
         let detail = "uid \(row.uid) gid \(row.gid) kaddr \(row.kaddrHex) nameSource \(row.nameSource)"
-        KRELogWrite("[attach] selected \(row.name) (pid \(row.pid)) \(detail)")
+        KRELogWrite("[attach] phase=attach done \(row.name) (pid \(row.pid)) \(detail)")
+        KRELogFootprint("attach-done")
     }
 
     func loadProcesses() {
