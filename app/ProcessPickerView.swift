@@ -44,7 +44,7 @@ struct ProcessPickerView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            if case .manual = mode {
+            if !isAuto {
                 if !model.ready {
                     Section {
                         Text("Run Exploit first. The process list is read through kernel R/W.")
@@ -119,10 +119,8 @@ struct ProcessPickerView: View {
             }
         }
         .onAppear {
-            if case .manual = mode {
-                if model.ready {
-                    model.loadProcesses()
-                }
+            if !isAuto, model.ready {
+                model.loadProcesses()
             }
         }
     }

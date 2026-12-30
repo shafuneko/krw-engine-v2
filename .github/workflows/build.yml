@@ -37,6 +37,11 @@ jobs:
           clang -std=c11 -Wall -Wextra -Iengine engine/pm_walk.c _tools/pm_walk_test.c -o "$RUNNER_TEMP/pm_walk_test"
           "$RUNNER_TEMP/pm_walk_test"
 
+      - name: Static project checks
+        run: |
+          set -euo pipefail
+          python3 _tools/validate_project.py
+
       - name: Host unit test (HUD staging + line geometry)
         run: |
           set -euo pipefail

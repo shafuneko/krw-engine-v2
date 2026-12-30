@@ -162,7 +162,7 @@ Local project generation (if you change file lists): `python _tools/gen_xcodepro
 - Process-memory walk, allproc listing, region/module listing, scanner timing/budgets, and 42-bit MTE/tag paths on the real kernel: host mocks pass; real-device results were not checked in Phase 1.
 - Auto-attach heuristics (blocklist, hints, candidate filtering) may need tuning for the owner's game process name.
 - Keep-alive silent audio in background, MCP server continuity over Wi-Fi, iOS Local Network permission prompt, background watchdog/thermal/battery behavior: unverified.
-- Real MCP client connectivity (curl/Python/Claude etc.) over LAN: JSON-RPC handler is compiled and host-unit-testable, but no live device run was performed. `_tools/mcp_client.py` is provided for owner validation.
+- Real MCP client connectivity (curl/Python/Claude etc.) over LAN: the JSON-RPC handler is compiled, but no live device run was performed. `_tools/mcp_client.py` is provided for owner validation.
 - `eval_js` JSC bridging, result limits, and exception formatting: unverified on device. Persistent context is serialized by a lock; scripts that loop forever will block MCP calls.
 - H5GG overlay/HTML menu, HUD, SpringBoard injection, RemoteCall layout resolution, Phase 2 routes `/ui` content rendering: intentionally not shipped/implemented in Phase 1. `load_html` only stores HTML for Phase 2; it does not run HTML/DOM.
 - The H5GG module list reads Mach-O headers from vm_map regions; images that exist only inside the dyld shared cache may not appear as separate modules.

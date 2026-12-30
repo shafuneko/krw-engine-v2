@@ -283,6 +283,7 @@ struct HomeView: View {
 
     private var keepAliveColor: Color {
         if model.keepAliveActive { return KRWTheme.success }
+        if model.keepAliveStatus.contains("failed") { return KRWTheme.danger }
         if model.keepAliveStatus.hasPrefix("ON") { return KRWTheme.warning }
         return .secondary
     }

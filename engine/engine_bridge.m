@@ -138,7 +138,7 @@ static KREExploitStage KREStageForLogLine(NSString *line,
     if ([lower containsString:@"carrier selected"]) {
         detected = KREExploitStageCarrier;
     } else if ([lower containsString:@"krw ready:"]) {
-        detected = KREExploitStageLayout;
+        detected = KREExploitStageCarrier;
     } else if ([lower containsString:@"ane transport"] ||
                [lower containsString:@"ane primitive"] ||
                [lower containsString:@"grabkernel"] ||
@@ -218,6 +218,11 @@ BOOL KRERunExploit(KRELogBlock log, KREProgressBlock progress) {
         @"KRW ready: slide=0x%016llx base=0x%016llx carrier=%@",
         info.kernelSlide, info.kernelBase,
         socketCarrier ? @"socket" : @"model"]);
+    if (currentStage < KREExploitStageCarrier) {
+        currentStage = KREExploitStageCarrier;
+        KREProgress(progress, KREExploitStageCarrier,
+                    socketCarrier ? @"Socket carrier ready" : @"Kernel R/W carrier ready");
+    }
 
     uint32_t magic = 0;
     if (krw_kreadbuf(info.kernelBase, &magic, sizeof(magic)) != KRWStatusOK ||

@@ -168,6 +168,7 @@ final class EngineModel: ObservableObject {
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var audioPlayer: AVAudioPlayer?
     private var pendingRestart = false
+    private var scenePhaseIsBackground = false
 
     // MARK: Init / deinit
 
@@ -226,7 +227,7 @@ final class EngineModel: ObservableObject {
         }
 
         if mcpDesiredEnabled {
-            let initialPort = UInt16(port) ?? 8765
+            let initialPort = UInt16(port)
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.mcpRunning, !self.mcpBusy else { return }
                 self.startMCP(port: initialPort)
@@ -339,6 +340,12 @@ final class EngineModel: ObservableObject {
                     } else {
                         self.keepAliveActive = false
                         self.keepAliveStatus = "OFF"
+                    }
+                    if self.scenePhaseIsBackground && !self.keepAliveEnabled {
+                        // Keep-alive is OFF: do not leave KRW active after the
+                        // app has moved to the background during a run.
+                        self.stopExploit()
+                        return
                     }
                     self.applyAutoAttach(decision)
                 } else {
@@ -873,6 +880,7 @@ final class EngineModel: ObservableObject {
     // MARK: Scene lifecycle
 
     func handleScenePhase(_ scenePhase: ScenePhase) {
+        scenePhaseIsBackground = (scenePhase == .background)
         if scenePhase == .background {
             handleBackground()
         } else if scenePhase == .active {
@@ -925,7 +933,7 @@ final class EngineModel: ObservableObject {
             mcpRunning = false
         }
         KRELogWrite("[background] keep-alive inactive (enabled=\(keepAliveEnabled ? 1 : 0)): stopping MCP and deinitializing KRW; mcpWasRunning=\(wasRunning ? 1 : 0)")
-        guard ready || KREExploitReady() else { return }
+        guard ready else { return }
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(
             withName: "KRWEngine cleanup"
