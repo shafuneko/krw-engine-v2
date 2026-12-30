@@ -180,7 +180,6 @@ def add_group(name, path, children):
 g_engine = add_group("engine", "engine",
                      [("file", file_refs[("engine", k)][0]) for k, _, _ in engine_files])
 app_children = [("file", file_refs[("app", k)][0]) for k, _ in app_files]
-app_children.append(("group", g_engine))
 g_app = add_group("app", "app", app_children)
 g_krw = add_group("krw", "sources/krw",
                   [("file", file_refs[k][0]) for k in krw_children])
@@ -196,7 +195,7 @@ g_frameworks = add_group("Frameworks", None,
                          [("file", file_refs[("fw", fw)][0]) for fw in frameworks])
 g_products = add_group("Products", None, [("file", product_id)])
 g_main = add_group(None, None,
-                   [("group", g_app), ("group", g_krw), ("group", g_kaslr),
+                   [("group", g_app), ("group", g_engine), ("group", g_krw), ("group", g_kaslr),
                     ("group", g_tp), ("group", g_res), ("group", g_h5gg),
                     ("group", g_frameworks), ("group", g_products)])
 

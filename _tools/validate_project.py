@@ -32,3 +32,45 @@ for key in ['PRODUCT_BUNDLE_IDENTIFIER = "com.shafuneko.krwengine"',
             'SWIFT_OBJC_BRIDGING_HEADER = "app/bridging_header.h"']:
     if key not in s:
         print('MISSING SETTING', key)
+
+# Resolve source/resource file references through the PBXGroup tree and make
+# sure every local file exists on disk.
+import os
+
+file_paths = {}
+for m in re.finditer(r'\t\t([F][0-9A-F]{23})[^=]*= \{isa = PBXFileReference;(.*?)\};', c, flags=re.S):
+    fid, body = m.group(1), m.group(2)
+    pm = re.search(r'path = "([^"]+)";', body)
+    tm = re.search(r'sourceTree = "([^"]+)";', body)
+    if pm and tm:
+        file_paths[fid] = (pm.group(1), tm.group(1))
+
+group_blocks = {}
+for m in re.finditer(r'\t\t([G][0-9A-F]{23})[^=]*= \{(.*?)\n\t\t\};', c, flags=re.S):
+    gid, body = m.group(1), m.group(2)
+    p = re.search(r'path = "([^"]+)";', body)
+    ch = re.search(r'children = \((.*?)\);', body, flags=re.S)
+    children = re.findall(r'([FG][0-9A-F]{23})', ch.group(1)) if ch else []
+    group_blocks[gid] = (p.group(1) if p else "", children)
+
+main = re.search(r'mainGroup = ([G][0-9A-F]{23})', c)
+missing_on_disk = []
+
+
+def walk_group(gid, prefix):
+    path, children = group_blocks.get(gid, ("", []))
+    base = os.path.join(prefix, path) if path else prefix
+    for cid in children:
+        if cid in group_blocks:
+            walk_group(cid, base)
+        elif cid in file_paths:
+            fpath, tree = file_paths[cid]
+            if tree == "<group>":
+                resolved = os.path.join(base, fpath)
+                if not os.path.exists(resolved):
+                    missing_on_disk.append(resolved)
+
+
+if main:
+    walk_group(main.group(1), "")
+print('missing_on_disk', missing_on_disk)
