@@ -7,6 +7,7 @@
 #import "engine_process.h"
 #import "h5gg_engine.h"
 #import "krw.h"
+#import "krw_private.h"
 
 #import <mach-o/loader.h>
 #import <unistd.h>

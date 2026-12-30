@@ -763,7 +763,7 @@ static NSDictionary<NSString *, id> *KREH5GGNextScanLocked(
     };
 }
 
-static NSDictionary<NSString *, id> *KREH5GGBuildModulesLocked(
+static NSArray<NSDictionary<NSString *, id> *> *KREH5GGBuildModulesLocked(
     pid_t pid, NSString **error) {
     if (!KREExploitReady()) {
         KREH5GGFail(error, @"KRW is not ready; run the exploit first");
@@ -1322,7 +1322,8 @@ NSInteger KREH5GGEditAll(NSString *value, NSString *typeText,
         for (NSUInteger index = 0; index < gH5ResultCount; ++index) {
             if (KREPMWrite(pid, gH5Results[index], data, NULL)) written++;
         }
-        KRELogFormat(@"[h5gg] editAll %@=%@ -> %ld/%lu written", type, value,
+        KRELogFormat(@"[h5gg] editAll %@=%@ -> %ld/%lu written",
+            KREH5GGTypeName(type), value,
             (long)written, (unsigned long)gH5ResultCount);
         return written;
     } @finally {

@@ -173,7 +173,6 @@ struct HomeView: View {
             }
             VStack(spacing: 10) {
                 ForEach(0..<steps.count, id: \.self) { index in
-                    let title = steps[index]
                     HStack(spacing: 10) {
                         ZStack {
                             Circle()
@@ -193,7 +192,7 @@ struct HomeView: View {
                                     .foregroundColor(.secondary)
                             }
                         }
-                        Text(title)
+                        Text(steps[index])
                             .font(.subheadline.weight(index == current ? .semibold : .regular))
                             .foregroundColor(index <= current ? .primary : .secondary)
                         Spacer()
