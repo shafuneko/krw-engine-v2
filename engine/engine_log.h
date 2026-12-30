@@ -28,4 +28,8 @@ FOUNDATION_EXPORT void KRELogClear(void);
 /// One-line description of the running device and app build.
 FOUNDATION_EXPORT NSString *KREDeviceSummary(void);
 
+/// Logs the current process phys_footprint (and resident size) in MB under
+/// [mem] for OOM/jetsam diagnostics. Safe from any thread.
+FOUNDATION_EXPORT void KRELogFootprint(NSString *tag);
+
 NS_ASSUME_NONNULL_END

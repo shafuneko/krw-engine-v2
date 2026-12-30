@@ -1,5 +1,8 @@
 #import "engine_log.h"
 
+#import <mach/mach.h>
+#import <mach/task_info.h>
+#import <string.h>
 #import <sys/sysctl.h>
 #import <unistd.h>
 
@@ -83,6 +86,27 @@ NSString *KREDeviceSummary(void) {
         KRESysctlString("hw.machine"), KRESysctlString("hw.model"),
         KRESysctlString("kern.osproductversion"),
         KRESysctlString("kern.osversion"), version];
+}
+
+void KRELogFootprint(NSString *tag) {
+    @try {
+        task_vm_info_data_t info;
+        memset(&info, 0, sizeof(info));
+        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+        kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO,
+                                     (task_info_t)&info, &count);
+        if (kr == KERN_SUCCESS) {
+            double footprintMB = (double)info.phys_footprint / (1024.0 * 1024.0);
+            double residentMB = (double)info.resident_size / (1024.0 * 1024.0);
+            KRELogFormat(@"[mem] %@ phys_footprint=%.1fMB resident=%.1fMB",
+                tag ?: @"?", footprintMB, residentMB);
+        } else {
+            KRELogFormat(@"[mem] %@ footprint unavailable kr=0x%x",
+                tag ?: @"?", kr);
+        }
+    } @catch (__unused NSException *exception) {
+        KRELogFormat(@"[mem] %@ footprint unavailable (exception)", tag ?: @"?");
+    }
 }
 
 static NSDateFormatter *KRELogFormatter(void) {

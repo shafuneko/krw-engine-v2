@@ -502,9 +502,11 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Exploit stage/status, kernel base/slide, carrier, attached process, write mode, scan state, and MCP info.",
             @{}, @[]),
         KREMCPTool(@"list_processes",
-            @"List running processes via kernel R/W allproc walk (kernel_task is excluded). Each entry has pid, name, uid, gid, ppid, kaddr, path, pathSource, bundleIdentifier, displayName, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, ppid, kaddr, path, bundle identifier, or display name.",
+            @"Lightweight running-process list via kernel R/W allproc walk (kernel_task excluded): pid, name, uid, gid, ppid, kaddr, path, pathSource, bundleIdentifier, displayName, nameSource. Optional search filters case-insensitively over the lightweight fields. Pass pid to lazily resolve path/app metadata for that ONE process only (no bulk metadata).",
             @{@"search": @{@"type": @"string",
-                  @"description": @"Optional substring filter (name, pid, uid, gid, ppid, kaddr, path, bundle id, or display name)"}},
+                  @"description": @"Optional substring filter (name, pid, uid, gid, kaddr)"},
+              @"pid": @{@"type": @"integer",
+                  @"description": @"Optional: resolve lazy details (ppid/path/bundle/display) for this one pid only"}},
             @[]),
         KREMCPTool(@"attach",
             @"Attach to a process by pid or name. Memory/scan tools then default to it.",
@@ -663,9 +665,10 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             return KREMCPText(error ?: @"process listing failed", YES);
         }
         NSMutableArray *rows = [NSMutableArray arrayWithCapacity:list.count];
+        NSInteger detailPid = KREMCPIntegerArg(arguments, @"pid", 0);
         for (NSDictionary<NSString *, id> *process in list) {
             if ([process[@"pid"] intValue] <= 0) continue;
-            [rows addObject:@{
+            NSMutableDictionary *row = [@{
                 @"pid": process[@"pid"] ?: @0,
                 @"name": process[@"name"] ?: @"?",
                 @"uid": process[@"uid"] ?: @0,
@@ -677,7 +680,27 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
                 @"bundleIdentifier": process[@"bundleIdentifier"] ?: @"",
                 @"displayName": process[@"displayName"] ?: @"",
                 @"nameSource": process[@"nameSource"] ?: @"unknown",
-            }];
+            } mutableCopy];
+            if (detailPid > 0 && [process[@"pid"] integerValue] == detailPid) {
+                uint64_t kaddr = 0;
+                NSString *kaddrText = process[@"proc"];
+                if ([kaddrText isKindOfClass:NSString.class]) {
+                    KREParseHexUInt64(kaddrText, &kaddr);
+                }
+                NSString *detailError = nil;
+                NSDictionary *details = KREProcessDetailsForProcess(
+                    (pid_t)detailPid, kaddr, process[@"name"], YES, &detailError);
+                if ([details isKindOfClass:NSDictionary.class]) {
+                    row[@"ppid"] = details[@"ppid"] ?: @0;
+                    row[@"path"] = details[@"path"] ?: @"";
+                    row[@"pathSource"] = details[@"pathSource"] ?: @"";
+                    row[@"bundleIdentifier"] = details[@"bundleIdentifier"] ?: @"";
+                    row[@"displayName"] = details[@"displayName"] ?: @"";
+                } else if (detailError.length) {
+                    row[@"detailsError"] = detailError;
+                }
+            }
+            [rows addObject:row];
         }
         return KREMCPJSONResult(rows, NO);
     }

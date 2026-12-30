@@ -85,6 +85,19 @@ struct SettingsView: View {
                 valueRow("Last selected",
                          "\(model.lastAttachName.isEmpty ? "?" : model.lastAttachName) (pid \(model.lastAttachPid))")
             }
+            Toggle(isOn: Binding(
+                get: { model.processDetailsEnabled },
+                set: { model.setProcessDetailsEnabled($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Fetch details on row tap (experimental)")
+                    Text(model.processDetailsEnabled
+                         ? "Picker is lightweight; tapping a row loads path/app info for that process only."
+                         : "OFF: pid/name/uid/gid/kaddr only; tapping a row attaches directly.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
             NavigationLink {
                 ProcessPickerView(model: model)
             } label: {
@@ -98,7 +111,7 @@ struct SettingsView: View {
         } header: {
             Text("Target Process")
         } footer: {
-            Text("No automatic attachment: Run Exploit and app launch never select or attach a target; you must pick one manually here. Picker rows show app display name and bundle id when available, executable path (libproc or kernel vnode chain), pid/ppid, uid/gid, and kernel proc address; search covers all of them. The last selection is only remembered/highlighted for convenience and still requires a tap. Selection defaults to read-only access.")
+            Text("No automatic attachment: Run Exploit and app launch never select or attach a target; you must pick one manually here. The picker opens with a lightweight pid/name/uid/gid/kaddr list and never bulk-loads paths or app metadata. With lazy details ON, tapping a row fetches path, app name/bundle id, and ppid for that single process and shows an Attach button. Turn it OFF for a metadata-free fallback where tapping a row attaches directly. The last selection is only highlighted for convenience.")
         }
     }
 

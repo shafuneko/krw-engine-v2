@@ -2,17 +2,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Best-effort installed-app metadata lookup for process rows. Uses
-/// LSApplicationWorkspace (allApplications: bundleIdentifier, localizedName,
-/// executableURL, bundleURL, bundleContainerURL) and falls back to reading
-/// Info.plist through NSBundle when the process path contains a .app bundle.
-///
-/// Returns a dictionary with @"bundleIdentifier" and @"displayName" (both
-/// NSString), or nil when no app metadata could be matched. Matching is done
-/// against normalized paths (the /private prefix is ignored), bundle container
-/// prefixes, a unique executable basename, or the .app path.
+/// Best-effort installed-app metadata lookup for process rows. All
+/// LSApplicationWorkspace / NSBundle work is executed on the main thread
+/// (callers on other threads hand off asynchronously with a bounded wait and
+/// fall back to nil on timeout). Result:
+///   @"bundleIdentifier" NSString
+///   @"displayName" NSString (may be empty)
+/// Returns nil when nothing could be matched or any lookup fails.
 FOUNDATION_EXPORT NSDictionary<NSString *, NSString *> * _Nullable
 KREAppInfoLookup(NSString * _Nullable path, NSString * _Nullable executableName);
+
+/// Builds/refreshes the LSApplicationWorkspace cache on the main thread
+/// (synchronously when already on main, otherwise asynchronously scheduled).
+FOUNDATION_EXPORT void KREAppInfoPrefetch(void);
 
 /// Drops cached LSApplicationWorkspace / NSBundle lookups (e.g. tests).
 FOUNDATION_EXPORT void KREAppInfoResetCache(void);

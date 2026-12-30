@@ -29,9 +29,10 @@ static const uint64_t kKREProcPPIDFallbackOffset = 0x20;
 // proc.p_textvp = 0x538, vnode.v_name = 0xb8 (char *), vnode.v_parent = 0xc0.
 static const uint64_t kKREProcTextvpOffset = 0x538;
 static const uint64_t kKREVnodeNameOffset = 0xB8;
-static const NSUInteger kKREVnodeMaxDepth = 64;
+static const NSUInteger kKREVnodeMaxDepth = 16;
 static const NSUInteger kKREVnodeNameCapacity = 256;
 static const NSUInteger kKREPathMaxBytes = 1024;
+static const NSUInteger kKREProcMetaCacheMaxEntries = 256;
 
 static const NSUInteger kKREProcessMaxResults = 2048;
 static const uint32_t kKREProcessMaxWalk = 16384;
@@ -154,6 +155,7 @@ static NSString *KREProcPathFromVnodeChain(const RCDemoLayout *layout,
     BOOL reachedRoot = NO;
     for (NSUInteger depth = 0; depth < kKREVnodeMaxDepth; ++depth) {
         if (!KREProcIsMappingPointerValue(vnode, bits)) return nil;
+        if ((vnode & 7ULL) != 0) return nil;
         for (NSUInteger i = 0; i < visitedCount; ++i) {
             if (visited[i] == vnode) return nil;
         }
@@ -174,6 +176,7 @@ static NSString *KREProcPathFromVnodeChain(const RCDemoLayout *layout,
         }
         uint64_t parent = 0;
         if (!KREProcMappingPointerForRaw(rawParent, bits, &parent)) return nil;
+        if ((parent & 7ULL) != 0) return nil;
         if (parent == vnode) {
             reachedRoot = YES;
             break;
@@ -317,67 +320,19 @@ static NSDictionary<NSString *, id> *KREProcEntry(const RCDemoLayout *layout,
     if (!name.length) return nil;
     uint32_t uid = 0, gid = 0;
     KREProcReadCredentials(layout, proc, &uid, &gid);
-    uint32_t ppid = KREProcReadPPID(layout, proc);
-    NSString *metaKey = [NSString stringWithFormat:@"%llu:%u", proc, pid];
-    NSDictionary *meta = nil;
-    NSRecursiveLock *metaLock = KREProcMetaLock();
-    [metaLock lock];
-    NSDictionary *cached = gKREProcMetaCache[metaKey];
-    if (cached &&
-        [[NSDate date] timeIntervalSince1970] -
-            [cached[@"stamp"] doubleValue] < kKREProcMetaCacheSeconds) {
-        meta = cached;
-    }
-    [metaLock unlock];
-    if (!meta) {
-        NSString *path = @"";
-        NSString *pathSource = @"";
-        char pathBuffer[4096] = {0};
-        if (proc_pidpath((pid_t)pid, pathBuffer, sizeof(pathBuffer)) > 0) {
-            pathBuffer[sizeof(pathBuffer) - 1] = 0;
-            NSString *resolved = [NSString stringWithUTF8String:pathBuffer];
-            if (resolved.length) {
-                path = resolved;
-                pathSource = @"libproc";
-            }
-        }
-        if (!path.length) {
-            NSString *vnodePath = KREProcPathFromVnodeChain(layout, proc);
-            if (vnodePath.length) {
-                path = vnodePath;
-                pathSource = @"vnode";
-            }
-        }
-        NSDictionary<NSString *, NSString *> *appInfo =
-            KREAppInfoLookup(path.length ? path : nil, name);
-        NSMutableDictionary *fresh = [NSMutableDictionary dictionaryWithDictionary:@{
-            @"path": path,
-            @"pathSource": pathSource,
-            @"bundleIdentifier": appInfo[@"bundleIdentifier"] ?: @"",
-            @"displayName": appInfo[@"displayName"] ?: @"",
-            @"stamp": @([[NSDate date] timeIntervalSince1970]),
-        }];
-        meta = [fresh copy];
-        [metaLock lock];
-        if (gKREProcMetaCache.count > 4096) [gKREProcMetaCache removeAllObjects];
-        gKREProcMetaCache[metaKey] = meta;
-        [metaLock unlock];
-    }
-    NSString *path = meta[@"path"] ?: @"";
-    NSString *pathSource = meta[@"pathSource"] ?: @"";
-    NSString *bundleIdentifier = meta[@"bundleIdentifier"] ?: @"";
-    NSString *displayName = meta[@"displayName"] ?: @"";
+    // Lightweight picker entry: no ppid/path/app lookup here. Those are
+    // resolved lazily for one tapped row by KREProcessDetailsForProcess.
     return @{
         @"pid": @(pid),
         @"name": name,
         @"uid": @(uid),
         @"gid": @(gid),
-        @"ppid": @(ppid),
+        @"ppid": @0,
         @"proc": [NSString stringWithFormat:@"0x%llx", proc],
-        @"path": path,
-        @"pathSource": pathSource,
-        @"bundleIdentifier": bundleIdentifier,
-        @"displayName": displayName,
+        @"path": @"",
+        @"pathSource": @"",
+        @"bundleIdentifier": @"",
+        @"displayName": @"",
         @"nameSource": nameSource ?: @"unknown",
     };
 }
@@ -581,6 +536,12 @@ KRESnapshotProcessesMatching(NSString *search, NSString **error) {
         return nil;
     }
 
+    NSTimeInterval startedAt = [[NSDate date] timeIntervalSince1970];
+    NSString *searchLog = ([search isKindOfClass:NSString.class] && search.length) ?
+        search : @"-";
+    KRELogFormat(@"[process] phase=snapshot start mode=lightweight search=%@",
+        searchLog);
+    KRELogFootprint(@"process-snapshot-start");
     NSUInteger invalid = 0;
     NSArray<NSDictionary<NSString *, id> *> *raw = KREWalkAllProc(layout, &invalid);
     if (raw.count) {
@@ -615,21 +576,12 @@ KRESnapshotProcessesMatching(NSString *search, NSString **error) {
     }
     NSArray<NSDictionary<NSString *, id> *> *result =
         KREFilterAndSortProcesses(unique, search) ?: @[];
-    NSUInteger libprocPaths = 0, vnodePaths = 0, noPaths = 0, identifiedApps = 0;
-    for (NSDictionary<NSString *, id> *entry in result) {
-        NSString *pathSource = entry[@"pathSource"];
-        if ([pathSource isEqualToString:@"libproc"]) libprocPaths++;
-        else if ([pathSource isEqualToString:@"vnode"]) vnodePaths++;
-        else noPaths++;
-        if ([entry[@"bundleIdentifier"] length]) identifiedApps++;
-    }
-    KRELogFormat(@"[process] source=%@ raw=%lu unique=%lu duplicates=%lu invalid=%lu shown=%lu paths(libproc=%lu vnode=%lu none=%lu) apps=%lu search=%@",
-        gKREProcessSource, (unsigned long)raw.count,
+    double elapsedMs = ([[NSDate date] timeIntervalSince1970] - startedAt) * 1000.0;
+    KRELogFormat(@"[process] phase=snapshot done mode=lightweight ms=%.1f source=%@ raw=%lu unique=%lu duplicates=%lu invalid=%lu shown=%lu search=%@",
+        elapsedMs, gKREProcessSource, (unsigned long)raw.count,
         (unsigned long)unique.count, (unsigned long)duplicates,
-        (unsigned long)invalid, (unsigned long)result.count,
-        (unsigned long)libprocPaths, (unsigned long)vnodePaths,
-        (unsigned long)noPaths, (unsigned long)identifiedApps,
-        [search isKindOfClass:NSString.class] && search.length ? search : @"-");
+        (unsigned long)invalid, (unsigned long)result.count, searchLog);
+    KRELogFootprint(@"process-snapshot-done");
     return result;
 }
 
@@ -640,4 +592,149 @@ KRESnapshotProcesses(NSString **error) {
 
 NSString *KREProcessSnapshotSource(void) {
     return gKREProcessSource;
+}
+
+NSDictionary<NSString *, id> *
+KREProcessDetailsForProcess(pid_t pid, uint64_t proc, NSString *name,
+                            BOOL includeAppInfo, NSString **error) {
+    if (error) *error = nil;
+    @autoreleasepool {
+        @try {
+            if (pid <= 0 || proc == 0) {
+                if (error) *error = @"invalid process row";
+                return nil;
+            }
+            if (!krw_is_ready()) {
+                if (error) *error = @"KRW is not initialized";
+                return nil;
+            }
+            const RCDemoLayout *layout = RCDemoCurrentLayout();
+            if (!layout || RCDemoCurrentTarget() == RCDemoTargetUnsupported) {
+                if (error) *error = @"target layout is not resolved";
+                return nil;
+            }
+            const uint32_t bits = layout->kernel_va_bits;
+            if (!KREProcIsKernelPointer(proc, bits)) {
+                if (error) *error = @"invalid proc address";
+                return nil;
+            }
+
+            NSString *metaKey = [NSString stringWithFormat:@"%llu:%d",
+                                 proc, (int)pid];
+            NSRecursiveLock *metaLock = KREProcMetaLock();
+            [metaLock lock];
+            NSDictionary *cached = gKREProcMetaCache[metaKey];
+            BOOL cacheHit = cached &&
+                ([[NSDate date] timeIntervalSince1970] -
+                    [cached[@"stamp"] doubleValue] < kKREProcMetaCacheSeconds);
+            if (cacheHit) {
+                [metaLock unlock];
+                KRELogFormat(@"[detail] pid=%d cache=hit pathSource=%@",
+                    pid, cached[@"pathSource"] ?: @"");
+                return cached;
+            }
+            [metaLock unlock];
+
+            NSTimeInterval detailStart = [[NSDate date] timeIntervalSince1970];
+            KRELogFormat(@"[detail] phase=detail start pid=%d kaddr=0x%llx includeApp=%d",
+                pid, proc, includeAppInfo ? 1 : 0);
+            KRELogFootprint(@"process-detail-start");
+
+            uint32_t ppid = 0;
+            @try {
+                ppid = KREProcReadPPID(layout, proc);
+            } @catch (__unused NSException *exception) {
+                ppid = 0;
+            }
+
+            NSString *path = @"";
+            NSString *pathSource = @"";
+            @try {
+                char pathBuffer[4096] = {0};
+                if (proc_pidpath(pid, pathBuffer, sizeof(pathBuffer)) > 0) {
+                    pathBuffer[sizeof(pathBuffer) - 1] = 0;
+                    NSString *resolved = [NSString stringWithUTF8String:pathBuffer];
+                    if (resolved.length > kKREPathMaxBytes) {
+                        resolved = [resolved substringToIndex:kKREPathMaxBytes];
+                    }
+                    if (resolved.length) {
+                        path = resolved;
+                        pathSource = @"libproc";
+                    }
+                }
+                if (!path.length) {
+                    NSTimeInterval vnodeStart = [[NSDate date] timeIntervalSince1970];
+                    NSString *vnodePath = nil;
+                    @try {
+                        vnodePath = KREProcPathFromVnodeChain(layout, proc);
+                    } @catch (__unused NSException *exception) {
+                        vnodePath = nil;
+                    }
+                    double vnodeMs = ([[NSDate date] timeIntervalSince1970] -
+                                      vnodeStart) * 1000.0;
+                    KRELogFormat(@"[detail] pid=%d phase=vnode ms=%.1f result=%@",
+                        pid, vnodeMs, vnodePath.length ? @"ok" : @"empty");
+                    if (vnodePath.length) {
+                        path = vnodePath;
+                        pathSource = @"vnode";
+                    }
+                }
+            } @catch (__unused NSException *exception) {
+                path = @"";
+                pathSource = @"";
+            }
+
+            NSString *bundleIdentifier = @"";
+            NSString *displayName = @"";
+            if (includeAppInfo) {
+                NSTimeInterval appStart = [[NSDate date] timeIntervalSince1970];
+                NSDictionary<NSString *, NSString *> *appInfo = nil;
+                @try {
+                    appInfo = KREAppInfoLookup(path.length ? path : nil, name);
+                } @catch (__unused NSException *exception) {
+                    appInfo = nil;
+                }
+                if ([appInfo isKindOfClass:NSDictionary.class]) {
+                    id bundle = appInfo[@"bundleIdentifier"];
+                    id display = appInfo[@"displayName"];
+                    bundleIdentifier = [bundle isKindOfClass:NSString.class] ?
+                        (NSString *)bundle : @"";
+                    displayName = [display isKindOfClass:NSString.class] ?
+                        (NSString *)display : @"";
+                }
+                double appMs = ([[NSDate date] timeIntervalSince1970] -
+                                appStart) * 1000.0;
+                KRELogFormat(@"[detail] pid=%d phase=app ms=%.1f bundle=%@",
+                    pid, appMs, bundleIdentifier.length ? bundleIdentifier : @"-");
+            }
+
+            NSMutableDictionary<NSString *, id> *details =
+                [NSMutableDictionary dictionaryWithDictionary:@{
+                    @"ppid": @(ppid),
+                    @"path": path ?: @"",
+                    @"pathSource": pathSource ?: @"",
+                    @"bundleIdentifier": bundleIdentifier ?: @"",
+                    @"displayName": displayName ?: @"",
+                    @"stamp": @([[NSDate date] timeIntervalSince1970]),
+                }];
+            [metaLock lock];
+            if (gKREProcMetaCache.count >= kKREProcMetaCacheMaxEntries) {
+                [gKREProcMetaCache removeAllObjects];
+            }
+            gKREProcMetaCache[metaKey] = [details copy];
+            [metaLock unlock];
+
+            double elapsedMs = ([[NSDate date] timeIntervalSince1970] -
+                                detailStart) * 1000.0;
+            KRELogFormat(@"[detail] phase=detail done pid=%d ms=%.1f ppid=%u pathSource=%@ pathLen=%lu bundle=%@",
+                pid, elapsedMs, ppid, pathSource.length ? pathSource : @"-",
+                (unsigned long)path.length,
+                bundleIdentifier.length ? bundleIdentifier : @"-");
+            KRELogFootprint(@"process-detail-done");
+            return [details copy];
+        } @catch (__unused NSException *exception) {
+            if (error) *error = @"process detail lookup failed";
+            return nil;
+        }
+    }
 }

@@ -79,6 +79,22 @@ struct KRWProcessRow: Identifiable, Equatable {
         if !bundleIdentifier.isEmpty { return bundleIdentifier }
         return name
     }
+    func withDetails(_ details: KRWProcessDetails) -> KRWProcessRow {
+        KRWProcessRow(pid: pid, name: name, uid: uid, gid: gid,
+                      ppid: details.ppid, kaddr: kaddr, path: details.path,
+                      pathSource: details.pathSource,
+                      bundleIdentifier: details.bundleIdentifier,
+                      displayName: details.displayName,
+                      nameSource: nameSource)
+    }
+}
+
+struct KRWProcessDetails: Equatable {
+    let ppid: UInt32
+    let path: String
+    let pathSource: String
+    let bundleIdentifier: String
+    let displayName: String
 }
 
 struct KRWScriptRow: Identifiable, Equatable {
@@ -117,6 +133,7 @@ final class EngineModel: ObservableObject {
     @Published var processError = ""
     @Published private(set) var lastAttachPid: Int32 = 0
     @Published private(set) var lastAttachName = ""
+    @Published var processDetailsEnabled = true
 
     // MARK: Memory write gate
 
@@ -200,6 +217,9 @@ final class EngineModel: ObservableObject {
 
         lastAttachPid = Int32(defaults.integer(forKey: "KRWLastAttachPid"))
         lastAttachName = defaults.string(forKey: "KRWLastAttachName") ?? ""
+        if defaults.object(forKey: "KRWProcessDetailsEnabled") != nil {
+            processDetailsEnabled = defaults.bool(forKey: "KRWProcessDetailsEnabled")
+        }
         if defaults.object(forKey: "KRWKeepAlive") != nil {
             keepAliveEnabled = defaults.bool(forKey: "KRWKeepAlive")
         }
@@ -261,6 +281,7 @@ final class EngineModel: ObservableObject {
         } else {
             KRELogWrite("[mcp] server disabled in Settings (default is ON)")
         }
+        KRELogFootprint("app-launch")
     }
 
     deinit {
@@ -521,24 +542,69 @@ final class EngineModel: ObservableObject {
             return
         }
         processError = ""
+        KRELogFootprint("process-list-request")
         workQueue.async { [weak self] in
-            var error: NSString?
-            let list = KREListProcesses(&error)
-            var rows: [KRWProcessRow] = []
-            if let list {
-                for item in list {
-                    if let row = EngineModel.processRow(from: item) {
-                        rows.append(row)
+            autoreleasepool {
+                var error: NSString?
+                let list = KREListProcesses(&error)
+                var rows: [KRWProcessRow] = []
+                if let list {
+                    for item in list {
+                        if let row = EngineModel.processRow(from: item) {
+                            rows.append(row)
+                        }
                     }
                 }
+                if rows.count > 2048 { rows = Array(rows.prefix(2048)) }
+                rows.sort { $0.pid < $1.pid }
+                let message = error.map { $0 as String }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.processes = rows
+                    if list == nil {
+                        self.processError = message ?? "process list failed"
+                    }
+                    KRELogFootprint("process-list-updated")
+                }
             }
-            rows.sort { $0.pid < $1.pid }
-            let message = error.map { $0 as String }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.processes = rows
-                if list == nil {
-                    self.processError = message ?? "process list failed"
+        }
+    }
+
+    func setProcessDetailsEnabled(_ enabled: Bool) {
+        processDetailsEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "KRWProcessDetailsEnabled")
+        KRELogWrite("[process] lazy details on row tap \(enabled ? "ON" : "OFF (lightweight only)")")
+    }
+
+    /// Lazily fetches metadata for ONE tapped process row. No bulk metadata is
+    /// ever requested for the picker list.
+    func loadProcessDetails(for row: KRWProcessRow,
+                            completion: @escaping (KRWProcessDetails?, String?) -> Void) {
+        let includeAppInfo = processDetailsEnabled
+        KRELogFootprint("detail-request-start")
+        workQueue.async { [weak self] in
+            autoreleasepool {
+                var error: NSString?
+                let dict = KREProcessDetailsForProcess(
+                    row.pid, row.kaddr, row.name, includeAppInfo, &error)
+                var details: KRWProcessDetails?
+                if let dict {
+                    details = KRWProcessDetails(
+                        ppid: (dict["ppid"] as? NSNumber)?.uint32Value ?? 0,
+                        path: (dict["path"] as? String) ?? "",
+                        pathSource: (dict["pathSource"] as? String) ?? "",
+                        bundleIdentifier: (dict["bundleIdentifier"] as? String) ?? "",
+                        displayName: (dict["displayName"] as? String) ?? "")
+                }
+                let message = error.map { $0 as String } ??
+                    (details == nil ? "detail lookup failed" : nil)
+                DispatchQueue.main.async {
+                    if let details, let self,
+                       let index = self.processes.firstIndex(where: { $0.pid == row.pid }) {
+                        self.processes[index] = self.processes[index].withDetails(details)
+                    }
+                    KRELogFootprint("detail-request-done")
+                    completion(details, message)
                 }
             }
         }
@@ -862,6 +928,7 @@ final class EngineModel: ObservableObject {
     }
 
     private func handleForeground() {
+        KRELogFootprint("app-foreground")
         refreshLogs()
         refreshAttach()
         exploitSummary = KREExploitSummary()
@@ -890,6 +957,7 @@ final class EngineModel: ObservableObject {
     }
 
     private func handleBackground() {
+        KRELogFootprint("app-background")
         if keepAliveActive {
             if let player = audioPlayer, !player.isPlaying {
                 _ = player.play()
