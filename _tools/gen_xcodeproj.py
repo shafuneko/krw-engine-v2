@@ -71,6 +71,8 @@ engine_files = [
     ("app_info.m", "sourcecode.c.objc", True),
     ("proc_util.h", "sourcecode.c.h", False),
     ("proc_util.c", "sourcecode.c.c", True),
+    ("vnode_walk.h", "sourcecode.c.h", False),
+    ("vnode_walk.c", "sourcecode.c.c", True),
     ("engine_js.h", "sourcecode.c.h", False),
     ("engine_js.m", "sourcecode.c.objc", True),
     ("h5gg_engine.h", "sourcecode.c.h", False),

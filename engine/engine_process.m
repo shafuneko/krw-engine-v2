@@ -6,6 +6,7 @@
 #import "krw.h"
 #import "krw_private.h"
 #import "proc_util.h"
+#import "vnode_walk.h"
 
 #import <limits.h>
 #import <stdlib.h>
@@ -29,8 +30,6 @@ static const uint64_t kKREProcPPIDFallbackOffset = 0x20;
 // proc.p_textvp = 0x538, vnode.v_name = 0xb8 (char *), vnode.v_parent = 0xc0.
 static const uint64_t kKREProcTextvpOffset = 0x538;
 static const uint64_t kKREVnodeNameOffset = 0xB8;
-static const NSUInteger kKREVnodeMaxDepth = 16;
-static const NSUInteger kKREVnodeNameCapacity = 256;
 static const NSUInteger kKREPathMaxBytes = 1024;
 static const NSUInteger kKREProcMetaCacheMaxEntries = 256;
 
@@ -113,96 +112,48 @@ static BOOL KREProcMappingPointerForRaw(uint64_t raw, uint32_t bits,
     return YES;
 }
 
-static BOOL KREProcReadKernelCString(uint64_t pointer, uint32_t bits,
-                                     char *output, size_t capacity) {
-    if (!output || capacity < 2) return NO;
-    uint64_t resolved = 0;
-    if (!KREProcMappingPointerForRaw(pointer, bits, &resolved)) return NO;
-    uint8_t buffer[64];
-    size_t done = 0;
-    while (done < capacity) {
-        size_t chunk = MIN(sizeof(buffer), capacity - done);
-        if (krw_kreadbuf(resolved + done, buffer, chunk) != KRWStatusOK) {
-            return NO;
-        }
-        for (size_t i = 0; i < chunk; ++i) {
-            if (buffer[i] == 0) {
-                output[done + i] = '\0';
-                return (done + i) > 0;
-            }
-            output[done + i] = (char)buffer[i];
-        }
-        done += chunk;
-    }
-    output[capacity - 1] = '\0';
-    return NO;
+static int KREProcVnodeResolvePointer(void *context, uint64_t raw,
+                                      uint64_t *resolved) {
+    const RCDemoLayout *layout = (const RCDemoLayout *)context;
+    if (!layout || !resolved) return 0;
+    return KREProcMappingPointerForRaw(raw, layout->kernel_va_bits, resolved)
+        ? 1 : 0;
 }
 
-/// Walks proc.p_textvp -> vnode.v_parent and joins vnode.v_name components.
-/// Used when libproc proc_pidpath is unavailable (other apps/daemons).
+static int KREProcVnodeReadMemory(void *context, uint64_t address, void *out,
+                                  size_t size) {
+    (void)context;
+    if (!out || size == 0) return 0;
+    return krw_kreadbuf(address, out, size) == KRWStatusOK ? 1 : 0;
+}
+
+/// Walks proc.p_textvp -> vnode.v_parent and joins vnode.v_name components
+/// through the bounded, host-tested vnode_walk module (cycle detection, depth
+/// <= 16, path <= 1024 bytes, max name 256 bytes, fail-closed on bad pointers).
 static NSString *KREProcPathFromVnodeChain(const RCDemoLayout *layout,
                                            uint64_t proc) {
-    const uint32_t bits = layout->kernel_va_bits;
     uint64_t rawText = 0;
     if (!KREProcRead64(proc + kKREProcTextvpOffset, &rawText)) return nil;
-    uint64_t vnode = 0;
-    if (!KREProcMappingPointerForRaw(rawText, bits, &vnode)) return nil;
-
-    NSMutableArray<NSString *> *components = [NSMutableArray array];
-    uint64_t visited[kKREVnodeMaxDepth] = {0};
-    NSUInteger visitedCount = 0;
-    NSUInteger pathBytes = 1;
-    BOOL reachedRoot = NO;
-    for (NSUInteger depth = 0; depth < kKREVnodeMaxDepth; ++depth) {
-        if (!KREProcIsMappingPointerValue(vnode, bits)) return nil;
-        if ((vnode & 7ULL) != 0) return nil;
-        for (NSUInteger i = 0; i < visitedCount; ++i) {
-            if (visited[i] == vnode) return nil;
-        }
-        if (visitedCount < kKREVnodeMaxDepth) visited[visitedCount++] = vnode;
-
-        // v_name (+0xb8) and v_parent (+0xc0) are adjacent; read both in one
-        // kernel transfer to halve the number of round trips on socket carrier.
-        uint64_t nodeFields[2] = {0};
-        if (krw_kreadbuf(vnode + kKREVnodeNameOffset, nodeFields,
-                         sizeof(nodeFields)) != KRWStatusOK) {
-            return nil;
-        }
-        uint64_t rawName = nodeFields[0];
-        uint64_t rawParent = nodeFields[1];
-        if (rawParent == 0) {
-            reachedRoot = YES;
-            break;
-        }
-        uint64_t parent = 0;
-        if (!KREProcMappingPointerForRaw(rawParent, bits, &parent)) return nil;
-        if ((parent & 7ULL) != 0) return nil;
-        if (parent == vnode) {
-            reachedRoot = YES;
-            break;
-        }
-
-        char nameBuffer[kKREVnodeNameCapacity];
-        if (!KREProcReadKernelCString(rawName, bits, nameBuffer,
-                                      sizeof(nameBuffer))) {
-            return nil;
-        }
-        NSString *component = [NSString stringWithUTF8String:nameBuffer];
-        if (!component.length || [component containsString:@"/"]) return nil;
-        if (![component isEqualToString:@"."] && ![component isEqualToString:@"/"]) {
-            NSUInteger bytes = [component lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-            if (pathBytes + bytes + 1 > kKREPathMaxBytes) return nil;
-            pathBytes += bytes + 1;
-            [components addObject:component];
-        }
-        vnode = parent;
-    }
-    if (!reachedRoot || components.count == 0) return nil;
-    NSArray<NSString *> *reversed =
-        [[components reverseObjectEnumerator] allObjects];
-    NSString *path = [@"/" stringByAppendingString:
-        [reversed componentsJoinedByString:@"/"]];
-    return path.length > 1 ? path : nil;
+    KREVnodeWalkOps ops = {
+        .context = (void *)layout,
+        .read_memory = KREProcVnodeReadMemory,
+        .resolve_pointer = KREProcVnodeResolvePointer,
+    };
+    KREVnodeWalkLimits limits = {
+        .name_offset = (uint32_t)kKREVnodeNameOffset,
+        .parent_offset = (uint32_t)(kKREVnodeNameOffset + 8),
+        .max_depth = 16,
+        .max_name_bytes = 256,
+        .max_path_bytes = (uint32_t)kKREPathMaxBytes,
+    };
+    char pathBuffer[KREVNODE_HARD_MAX_PATH_BYTES + 1] = {0};
+    size_t length = krevnode_build_path(rawText, &ops, &limits, pathBuffer,
+                                        sizeof(pathBuffer));
+    if (length == 0) return nil;
+    NSString *path = [[NSString alloc] initWithBytes:pathBuffer
+                                              length:length
+                                            encoding:NSUTF8StringEncoding];
+    return path.length ? path : nil;
 }
 
 static uint32_t KREProcReadPPID(const RCDemoLayout *layout, uint64_t proc) {

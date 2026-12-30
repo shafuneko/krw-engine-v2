@@ -54,6 +54,12 @@ jobs:
           clang -std=c11 -Wall -Wextra -Iengine engine/proc_util.c _tools/proc_util_test.c -o "$RUNNER_TEMP/proc_util_test"
           "$RUNNER_TEMP/proc_util_test"
 
+      - name: Host unit test (vnode path walk limits/cycles/invalid pointers)
+        run: |
+          set -euo pipefail
+          clang -std=c11 -Wall -Wextra -Iengine engine/vnode_walk.c _tools/vnode_walk_test.c -o "$RUNNER_TEMP/vnode_walk_test"
+          "$RUNNER_TEMP/vnode_walk_test"
+
       - name: Build KRWEngine (Release, unsigned)
         run: |
           set -euo pipefail
@@ -109,7 +115,7 @@ jobs:
             echo "- Version: \`$version\` (\`$bundle_id\`)"
             echo "- Commit: \`$GITHUB_SHA\`"
             echo "- SHA256: \`$(cut -d' ' -f1 KRWEngine.ipa.sha256)\`"
-            echo "- Host tests: pm_walk PASS, hud_stage PASS, proc_util PASS"
+            echo "- Host tests: pm_walk PASS, hud_stage PASS, proc_util PASS, vnode_walk PASS"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload IPA artifact
