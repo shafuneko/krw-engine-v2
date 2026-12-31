@@ -9,9 +9,10 @@ FOUNDATION_EXPORT void KRESetWriteAccess(BOOL enabled);
 FOUNDATION_EXPORT BOOL KREWriteAccessEnabled(void);
 
 /// Reads `length` bytes from user virtual address `address` in process `pid`
-/// using kernel R/W: target task -> vm_map -> pmap -> 42-bit page-table walk,
-/// then the physical aperture for the data page. Fails closed on any invalid
-/// descriptor. Also accepts a canonical kernel address for direct kernel reads.
+/// using the active `KREKernelBackend`: target task -> vm_map -> pmap ->
+/// 42-bit page-table walk, then the physical aperture for the data page. Fails
+/// closed on any invalid descriptor. Also accepts a canonical kernel address
+/// for direct kernel reads.
 FOUNDATION_EXPORT BOOL KREPMRead(pid_t pid,
                                  uint64_t address,
                                  size_t length,
@@ -50,5 +51,15 @@ FOUNDATION_EXPORT BOOL KREPMWriteSelfTest(NSString * _Nullable * _Nullable error
 ///   @"isSubMap" NSNumber (BOOL)
 FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
 KRERegions(pid_t pid, NSString * _Nullable * _Nullable error);
+
+/// Ready-checked wrappers shared by the app bridge and `KREEngineMCPDispatch`.
+FOUNDATION_EXPORT BOOL KREReadMemory(pid_t pid, uint64_t address, size_t length,
+                                     NSData * _Nullable * _Nullable output,
+                                     NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL KREWriteMemory(pid_t pid, uint64_t address,
+                                      NSData *data,
+                                      NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
+KREListRegions(pid_t pid, NSString * _Nullable * _Nullable error);
 
 NS_ASSUME_NONNULL_END

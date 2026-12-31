@@ -66,7 +66,8 @@ with no-op stubs until Worker J's `shafuneko/jinsb` validation is integrated.
 - **MCP**: all v2 tools retained, plus `run_exploit`, `stop_exploit`,
   `overlay_status`, `overlay_show`, `overlay_hide`, `overlay_update`. `engine_status`
   now reports `"overlay": FloatingSystemStatus()`. `load_html` is storage-only
-  (no loopback URL). `_tools/mcp_client.py` updated for the 25-tool set.
+  (no loopback URL). `_tools/mcp_client.py` updated for the 26-tool set
+  (`write_gate` added with the portable MCP dispatch; see `PORTING.md`).
 - **arm64e + arm64e.x1 unsigned IPA**: Xcode project sets `ARCHS=arm64e`,
   `VALID_ARCHS=arm64e`, `ONLY_ACTIVE_ARCH=NO`; CI builds thin `arm64e`, derives
   the `arm64e.x1` slice (Mach-O CPU subtype 12) like jinsb's `tools/make_fat.sh`,
@@ -258,7 +259,7 @@ Globals:
   foreground restarts the server if the saved preference is ON.
 - Loopback HTML/UI routes (`/ui*`, `/h5gg*`) are **removed**.
 
-### Tools (25)
+### Tools (26)
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
@@ -275,6 +276,7 @@ Globals:
 | `scan_number` | `{value, type, start?, end?, maxBytes?, mode?}` | H5GG searchNumber. `mode=auto` (default): first call scans, later calls refine; `new` clears then scans; `next` forces a refine |
 | `get_results` | `{count?, offset?}` | Current candidates `[{address, value, type}]` |
 | `clear_results` | — | Clear candidates (next `scan_number` starts fresh) |
+| `write_gate` | `{enabled}` | Open/close the global memory write gate (read-only by default; enabling requires an active KRW session; closing is always allowed) |
 | `eval_js` | `{code}` | Run JS in the JSC brain (`h5gg.*`, `krw.*`, `hud.*`); returns large results/full errors |
 | `load_js` | `{code?, url?, name?}` | Fetch (http/https/file, up to 8 MiB) and evaluate JS; optional save to `Documents/scripts` |
 | `load_html` | `{html?, url?, name?}` | Store HTML (default `modmenu.html`) in `Documents/scripts`; **storage only** (no WebView/HTML renderer, no loopback URL) |
@@ -304,9 +306,21 @@ curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   "$URL"
 ```
 
-`_tools/mcp_client.py` is a smoke-test client covering the 25-tool set
+`_tools/mcp_client.py` is a smoke-test client covering the 26-tool set
 (read-only unless `--write` is passed; write tools still require the app's
 write opt-in).
+
+## Portable engine core and jinsb port
+
+The memory engine (`engine_mem`, `engine_process`, the `h5gg_engine` scan core,
+and `engine_mcp_dispatch`) runs on a `KREKernelBackend` function table
+(`engine/kre_kernel_backend.h`). Backend A (`kre_backend_terminus.m`) wraps the
+existing Terminus KRW session for this app; backend B (`kre_backend_jinsb.m`)
+adapts the `shafuneko/jinsb` `Kernel.h` / terminus KRW layer. The 12 core MCP
+engine tools are implemented in `engine_mcp_dispatch.m` and described by
+`engine/engine_mcp_manifest.json`; `mcp_server.m` delegates to them. See
+[PORTING.md](PORTING.md) for the jinsb integration steps, required jinsb
+additions, coexistence rules, and unresolved design points.
 
 ## Floating System integration foundation (stub only)
 

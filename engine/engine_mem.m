@@ -1,54 +1,27 @@
 #import "engine_mem.h"
 
-#import "demo_target.h"
-#import "krw.h"
-#import "krw_private.h"
+#import "engine_log.h"
+#import "kre_engine_runtime.h"
+#import "kre_kernel_backend.h"
 #import "pm_walk.h"
 
 #import <stdatomic.h>
 #import <string.h>
 #import <unistd.h>
 
-// Live task/pmap offsets verified by Terminus's socket carrier setup
-// (sources/krw/krw_socket.m) on the supported 24B156 kernels.
-static const uint64_t kKRETaskMapOffset = 0x28;
-static const uint64_t kKREVMMapPmapOffset = 0x58;
-static const uint64_t kKREPmapRootVAOffset = 0;
-static const uint64_t kKREPmapRootPAOffset = 8;
-
-// vm_map / vm_map_entry layout of the iOS 27 (xnu-13432) 24B156 kernel, as
-// verified by the iPhone18,3 offset profile and live dumps:
-//   vm_map:  header at +0, hdr.links.next at +0, nentries at +0x28,
-//            lock at +0x30, pmap at +0x58.
-//   entry:   links.next at +0x8, start +0x10, end +0x18, object word +0x28
-//            (low 2 bits: 0 direct object, 1 kernel object, 3 submap),
-//            compacted flags at +0x38 with protection in bits 4..6.
-// The previous xnu-12377 offsets (header +0x18, next +0x18/+0x00, nentries
-// +0x40, protection shift 7) produced "vm_map first entry pointer is invalid"
-// on real hardware even though pm self-test passed.
-static const uint64_t kKREMapHdrOffset = 0x0;
-static const uint64_t kKREMapHdrNextOffset = 0x0;
-static const uint64_t kKREMapHdrNEntriesOffset = 0x28;
-static const uint64_t kKREEntryNextOffset = 0x08;
-static const uint64_t kKREEntryStartOffset = 0x10;
-static const uint64_t kKREEntryEndOffset = 0x18;
-static const uint64_t kKREEntryObjectOffset = 0x28;
-static const uint64_t kKREEntryFlagsOffset = 0x38;
-static const uint64_t kKREEntryProtShift = 4;
-static const uint64_t kKREEntryProtMask = 0x7;
+// Engine-side vm_map walking limits. Object offsets (task->map, vm_map->pmap,
+// pmap roots, vm_map/vm_map_entry layout) come from `KREKernelOffsets` filled
+// by the active `KREKernelBackend` (backend A: demo_target/24B156 layout,
+// backend B: jinsb krw_process_layout + 24B156 defaults).
 static const uint32_t kKREMaxRegions = 2000000;
 static const uint64_t kKREMaxUserAddress = 0x10000000000ULL;
 
 static const uint64_t kKREPageSize = 0x4000ULL;
 static const uint64_t kKREPageMask = 0x3fffULL;
 static const uint64_t kKRETableMask = 0x0000ffffffffc000ULL;
-static const uint64_t kKREBlockMask = 0x0000fffffe000000ULL;
-static const uint64_t kKREBlockOffsetMask = 0x1ffffffULL;
-static const uint64_t kKRETagMask = 0x0f00000000000000ULL;
 static const uint64_t kKREUserVAMax = 0x7fffffffffULL;
-static const uint64_t kKREAperturePrefix = 0xfffffdULL;
 static const uint64_t kKREMaxTransfer = 1ULL << 20;
-static const unsigned kKREMaxApertureRanges = 64;
+enum { kKREMaxApertureRanges = 64 };
 
 static _Atomic BOOL gKREWriteAccessAllowed = NO;
 
@@ -69,7 +42,8 @@ typedef struct {
 } KREApertureRange;
 
 typedef struct {
-    uint32_t vaBits;
+    KREKernelBackend *backend;
+    KREKernelOffsets offsets;
     uint64_t countPointerAddress;
     uint64_t tablePointerAddress;
     uint64_t tablePointer;
@@ -86,32 +60,16 @@ static BOOL KREPMFail(NSString **error, NSString *message) {
     return NO;
 }
 
-static uint64_t KREPMCanonicalize(uint64_t raw, uint32_t bits) {
-    if (bits != 39 && bits != 42) return 0;
-    const uint64_t mask = (UINT64_C(1) << bits) - 1;
-    uint64_t value = raw & mask;
-    if (value & (UINT64_C(1) << (bits - 1))) value |= ~mask;
-    return value;
-}
-
 static uint64_t KREPMPointerForAccess(uint64_t raw, uint32_t bits) {
-    const uint64_t canonical = KREPMCanonicalize(raw, bits);
-    return bits == 42 ?
-        (canonical & ~kKRETagMask) | (raw & kKRETagMask) : canonical;
+    return KREKernelPointerForAccess(raw, bits);
 }
 
 static BOOL KREPMIsAperturePointer(uint64_t value, uint32_t bits) {
-    return bits == 42 && value != 0 && value != UINT64_MAX &&
-        (value >> 40) == kKREAperturePrefix;
+    return KREKernelIsAperturePointer(value, bits);
 }
 
 static BOOL KREPMIsKernelPointer(uint64_t value, uint32_t bits) {
-    const uint64_t canonical = KREPMCanonicalize(value, bits);
-    if (!canonical) return NO;
-    const uint64_t top = canonical >> 32;
-    return bits == 39 ?
-        (top >= UINT64_C(0xffffffc0) && top <= UINT64_C(0xfffffff0)) :
-        (top >= UINT64_C(0xfffffc00) && top <= UINT64_C(0xfffffeff));
+    return KREKernelIsKernelPointer(value, bits);
 }
 
 static uint64_t KREPMMappingPointer(uint64_t raw, uint32_t bits) {
@@ -124,18 +82,20 @@ static BOOL KREPMIsMappingPointer(uint64_t value, uint32_t bits) {
         KREPMIsKernelPointer(value, bits);
 }
 
-static BOOL KREPMRead64(uint64_t address, uint64_t *value) {
-    return krw_kreadbuf(address, value, sizeof(*value)) == KRWStatusOK;
+static BOOL KREPMRead64(KREPMContext *context, uint64_t address,
+                        uint64_t *value) {
+    return KREKernelBackendRead64(context->backend, address, value);
 }
 
-static BOOL KREPMRead32(uint64_t address, uint32_t *value) {
-    return krw_kreadbuf(address, value, sizeof(*value)) == KRWStatusOK;
+static BOOL KREPMRead32(KREPMContext *context, uint64_t address,
+                        uint32_t *value) {
+    return KREKernelBackendRead32(context->backend, address, value);
 }
 
-static BOOL KREPMReadPointer(uint64_t address, uint32_t bits,
-                             uint64_t *value) {
+static BOOL KREPMReadPointer(KREPMContext *context, uint64_t address,
+                             uint32_t bits, uint64_t *value) {
     uint64_t raw = 0;
-    if (!KREPMRead64(address, &raw)) return NO;
+    if (!KREPMRead64(context, address, &raw)) return NO;
     uint64_t resolved = KREPMPointerForAccess(raw, bits);
     if (!KREPMIsKernelPointer(resolved, bits)) return NO;
     *value = resolved;
@@ -146,11 +106,11 @@ static BOOL KREPMLoadApertureRanges(KREPMContext *context, NSString **error) {
     if (context->rangeCountLoaded) return YES;
     uint64_t countPointer = 0, countWord = 0;
     uint64_t tablePointer = 0;
-    if (!KREPMReadPointer(context->countPointerAddress, context->vaBits,
-                          &countPointer) ||
-        !KREPMRead64(countPointer, &countWord) ||
-        !KREPMReadPointer(context->tablePointerAddress, context->vaBits,
-                          &tablePointer)) {
+    if (!KREPMReadPointer(context, context->countPointerAddress,
+                          context->offsets.kernelVaBits, &countPointer) ||
+        !KREPMRead64(context, countPointer, &countWord) ||
+        !KREPMReadPointer(context, context->tablePointerAddress,
+                          context->offsets.kernelVaBits, &tablePointer)) {
         return KREPMFail(error,
             @"physical-aperture globals could not be read");
     }
@@ -158,7 +118,7 @@ static BOOL KREPMLoadApertureRanges(KREPMContext *context, NSString **error) {
         return KREPMFail(error, [NSString stringWithFormat:
             @"physical-aperture range count is invalid: %llu", countWord]);
     }
-    if (!KREPMIsMappingPointer(tablePointer, context->vaBits)) {
+    if (!KREPMIsMappingPointer(tablePointer, context->offsets.kernelVaBits)) {
         return KREPMFail(error,
             @"physical-aperture range table pointer is invalid");
     }
@@ -182,15 +142,17 @@ static BOOL KREPMMapPhysicalAny(KREPMContext *context, uint64_t physical,
         uint64_t entry = context->tablePointer + (uint64_t)index * 24;
         if (!range->loaded) {
             uint64_t start = 0, virtualStartRaw = 0, pageCount = 0;
-            if (!KREPMRead64(entry, &start) ||
-                !KREPMRead64(entry + 8, &virtualStartRaw) ||
-                !KREPMRead64(entry + 16, &pageCount)) {
+            if (!KREPMRead64(context, entry, &start) ||
+                !KREPMRead64(context, entry + 8, &virtualStartRaw) ||
+                !KREPMRead64(context, entry + 16, &pageCount)) {
                 return KREPMFail(error,
                     @"physical-aperture range entry could not be read");
             }
             uint64_t virtualStart =
-                KREPMMappingPointer(virtualStartRaw, context->vaBits);
-            if (!KREPMIsMappingPointer(virtualStart, context->vaBits) ||
+                KREPMMappingPointer(virtualStartRaw,
+                                    context->offsets.kernelVaBits);
+            if (!KREPMIsMappingPointer(virtualStart,
+                                       context->offsets.kernelVaBits) ||
                 (virtualStart & kKREPageMask) != 0) {
                 return KREPMFail(error,
                     @"physical-aperture mapped start is invalid");
@@ -215,7 +177,7 @@ static BOOL KREPMMapPhysicalAny(KREPMContext *context, uint64_t physical,
                                    pagePhysical - range->physicalStart,
                                    &mapped) ||
             __builtin_add_overflow(mapped, pageOffset, &mapped) ||
-            !KREPMIsMappingPointer(mapped, context->vaBits)) {
+            !KREPMIsMappingPointer(mapped, context->offsets.kernelVaBits)) {
             return KREPMFail(error,
                 @"physical-aperture alias is outside the kernel space");
         }
@@ -233,11 +195,22 @@ static BOOL KREPMMapPhysical(KREPMContext *context, uint64_t physical,
         return KREPMFail(error, [NSString stringWithFormat:
             @"physical address 0x%016llx is not a 16 KiB page", physical]);
     }
+    if (context->backend && context->backend->ops &&
+        context->backend->ops->mapPhysical) {
+        uint64_t mapped = 0;
+        if (context->backend->ops->mapPhysical(context->backend->context,
+                                               physical, &mapped) == 0 &&
+            mapped) {
+            *alias = mapped;
+            return YES;
+        }
+    }
     return KREPMMapPhysicalAny(context, physical, alias, error);
 }
 
 static BOOL KREPMAddRoot(KREPMContext *context, uint64_t candidate) {
-    if (!candidate || !KREPMIsMappingPointer(candidate, context->vaBits)) {
+    if (!candidate ||
+        !KREPMIsMappingPointer(candidate, context->offsets.kernelVaBits)) {
         return NO;
     }
     return krewalk_add_root(&context->walk, candidate) == 0;
@@ -245,25 +218,30 @@ static BOOL KREPMAddRoot(KREPMContext *context, uint64_t candidate) {
 
 static BOOL KREPMResolveRoot(KREPMContext *context, uint64_t task,
                              NSString **error) {
+    uint32_t bits = context->offsets.kernelVaBits;
     uint64_t map = 0, pmap = 0, rawRootVA = 0, rawRootPA = 0;
-    if (!KREPMReadPointer(task + kKRETaskMapOffset, context->vaBits, &map) ||
-        !KREPMReadPointer(map + kKREVMMapPmapOffset, context->vaBits, &pmap) ||
-        !KREPMRead64(pmap + kKREPmapRootVAOffset, &rawRootVA) ||
-        !KREPMRead64(pmap + kKREPmapRootPAOffset, &rawRootPA)) {
+    if (!KREPMReadPointer(context, task + context->offsets.taskMap, bits,
+                          &map) ||
+        !KREPMReadPointer(context, map + context->offsets.vmMapPmap, bits,
+                          &pmap) ||
+        !KREPMRead64(context, pmap + context->offsets.pmapRootVA,
+                     &rawRootVA) ||
+        !KREPMRead64(context, pmap + context->offsets.pmapRootPA,
+                     &rawRootPA)) {
         return KREPMFail(error, [NSString stringWithFormat:
             @"task 0x%016llx map/pmap root did not resolve", task]);
     }
     if (!rawRootVA && !rawRootPA) {
         return KREPMFail(error, @"pmap root is empty");
     }
-    krewalk_state_init(&context->walk, context->vaBits);
+    krewalk_state_init(&context->walk, bits);
 
     // Candidate 1: stored root VA normalized for 42-bit top-byte tags while
     // preserving the tag (or kept verbatim when it is an aperture pointer).
     // On 42-bit MTE kernels this pointer can carry low offset bits such as
     // 0x3800; the walk uses it as the table base exactly as stored.
     if (rawRootVA) {
-        uint64_t rootVirtual = KREPMMappingPointer(rawRootVA, context->vaBits);
+        uint64_t rootVirtual = KREPMMappingPointer(rawRootVA, bits);
         KREPMAddRoot(context, rootVirtual);
     }
     // Candidate 2: PTOV/aperture alias of the raw root PA. The raw PA may not
@@ -292,45 +270,52 @@ static BOOL KREPMResolveRoot(KREPMContext *context, uint64_t task,
     return YES;
 }
 
-static BOOL KREPMResolveContext(pid_t pid, const RCDemoLayout *layout,
-                                KREPMContext *context, uint64_t *taskOut,
-                                uint64_t *mapOut, NSString **error) {
-    if (!krw_is_ready()) {
+static BOOL KREPMResolveContext(pid_t pid, KREPMContext *context,
+                                uint64_t *taskOut, uint64_t *mapOut,
+                                NSString **error) {
+    KREKernelBackend *backend = KREKernelBackendCurrent();
+    if (!KREKernelBackendReady(backend)) {
         return KREPMFail(error, @"KRW is not initialized");
     }
-    if (!layout || RCDemoCurrentTarget() == RCDemoTargetUnsupported) {
+    KREKernelOffsets offsets;
+    if (!KREKernelBackendOffsets(backend, &offsets)) {
         return KREPMFail(error, @"target layout is not resolved");
     }
     if (pid <= 0) {
         return KREPMFail(error,
             @"kernel_task (pid 0) has no user address space; attach an app process such as SpringBoard or the game");
     }
-    if (layout->kernel_va_bits != 42) {
+    if (offsets.kernelVaBits != 42) {
         return KREPMFail(error,
             @"process memory requires the 42-bit kernel target");
     }
     memset(context, 0, sizeof(*context));
-    context->vaBits = layout->kernel_va_bits;
+    context->backend = backend;
+    context->offsets = offsets;
 
     uint64_t proc = 0, task = 0, map = 0;
     NSString *resolveError = nil;
-    if (!RCDemoResolveProcByPID(pid, &proc, &resolveError)) {
+    if (!KREKernelBackendResolveProc(backend, &offsets, pid, &proc,
+                                     &resolveError)) {
         return KREPMFail(error, resolveError ?:
             [NSString stringWithFormat:@"PID %d was not found", pid]);
     }
     uint64_t procRO = 0;
-    if (!KREPMReadPointer(proc + layout->proc_ro, context->vaBits, &procRO) ||
-        !KREPMReadPointer(procRO + layout->proc_ro_task, context->vaBits,
-                          &task) ||
-        !KREPMReadPointer(task + kKRETaskMapOffset, context->vaBits, &map)) {
+    if (!KREPMReadPointer(context, proc + offsets.procRO, offsets.kernelVaBits,
+                          &procRO) ||
+        !KREPMReadPointer(context, procRO + offsets.procROTask,
+                          offsets.kernelVaBits, &task) ||
+        !KREPMReadPointer(context, task + offsets.taskMap,
+                          offsets.kernelVaBits, &map)) {
         return KREPMFail(error, [NSString stringWithFormat:
             @"proc 0x%016llx -> proc_ro -> task -> map did not resolve", proc]);
     }
-    if (krw_physical_aperture_globals(&context->countPointerAddress,
-                                      &context->tablePointerAddress) !=
-        KRWStatusOK) {
+    if (!KREKernelBackendApertureGlobals(
+            backend, &context->countPointerAddress,
+            &context->tablePointerAddress)) {
         return KREPMFail(error, [NSString stringWithFormat:
-            @"physical aperture is unavailable: %@", krw_last_error()]);
+            @"physical aperture is unavailable: %@",
+            KREKernelBackendLastError(backend)]);
     }
     if (!KREPMResolveRoot(context, task, error)) return NO;
     if (taskOut) *taskOut = task;
@@ -340,8 +325,8 @@ static BOOL KREPMResolveContext(pid_t pid, const RCDemoLayout *layout,
 
 static uint64_t KREPMWalkRead64(void *rawContext, uint64_t address,
                                 uint64_t *value) {
-    (void)rawContext;
-    return KREPMRead64(address, value) ? 1 : 0;
+    KREPMContext *context = rawContext;
+    return KREPMRead64(context, address, value) ? 1 : 0;
 }
 
 static int KREPMWalkMapPhysical(void *rawContext, uint64_t physical,
@@ -387,11 +372,12 @@ static BOOL KREPMReadRangeWithContext(KREPMContext *context,
             if (error) *error = stepError ?: @"page translation failed";
             return NO;
         }
-        if (krw_kreadbuf(pageAlias + pageOffset, bytes + done, chunk) !=
-            KRWStatusOK) {
+        if (!KREKernelBackendRead(context->backend, pageAlias + pageOffset,
+                                  bytes + done, chunk)) {
             if (error) {
                 *error = [NSString stringWithFormat:
-                    @"page read at 0x%016llx failed: %@", va, krw_last_error()];
+                    @"page read at 0x%016llx failed: %@", va,
+                    KREKernelBackendLastError(context->backend)];
             }
             return NO;
         }
@@ -421,14 +407,16 @@ static BOOL KREPMWriteRangeWithContext(KREPMContext *context,
             return NO;
         }
         uint64_t alias = pageAlias + pageOffset;
-        if (krw_kwritebuf(alias, bytes + done, chunk) != KRWStatusOK) {
+        if (!KREKernelBackendWrite(context->backend, alias, bytes + done,
+                                   chunk)) {
             if (error) {
                 *error = [NSString stringWithFormat:
-                    @"page write at 0x%016llx failed: %@", va, krw_last_error()];
+                    @"page write at 0x%016llx failed: %@", va,
+                    KREKernelBackendLastError(context->backend)];
             }
             return NO;
         }
-        if (krw_kreadbuf(alias, verify, chunk) != KRWStatusOK ||
+        if (!KREKernelBackendRead(context->backend, alias, verify, chunk) ||
             memcmp(verify, bytes + done, chunk) != 0) {
             if (error) {
                 *error = [NSString stringWithFormat:
@@ -445,7 +433,10 @@ BOOL KREPMRead(pid_t pid, uint64_t address, size_t length, NSData **output,
                NSString **error) {
     if (output) *output = nil;
     if (error) *error = nil;
-    if (!krw_is_ready()) return KREPMFail(error, @"KRW is not initialized");
+    KREKernelBackend *backend = KREKernelBackendCurrent();
+    if (!KREKernelBackendReady(backend)) {
+        return KREPMFail(error, @"KRW is not initialized");
+    }
     if (length == 0) {
         if (output) *output = [NSData data];
         return YES;
@@ -462,11 +453,11 @@ BOOL KREPMRead(pid_t pid, uint64_t address, size_t length, NSData **output,
     if (address >= UINT64_C(0xffff000000000000)) {
         NSMutableData *data = [NSMutableData dataWithLength:length];
         if (!data) return KREPMFail(error, @"allocation failed");
-        int status = krw_kreadbuf(address, data.mutableBytes, length);
-        if (status != KRWStatusOK) {
+        if (!KREKernelBackendRead(backend, address, data.mutableBytes,
+                                  length)) {
             return KREPMFail(error, [NSString stringWithFormat:
                 @"kernel read at 0x%016llx failed: %@", address,
-                krw_last_error()]);
+                KREKernelBackendLastError(backend)]);
         }
         if (output) *output = [data copy];
         return YES;
@@ -474,10 +465,8 @@ BOOL KREPMRead(pid_t pid, uint64_t address, size_t length, NSData **output,
     if (end > kKREUserVAMax) {
         return KREPMFail(error, @"address range is not a user virtual address");
     }
-    const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL,
-                             error)) return NO;
+    if (!KREPMResolveContext(pid, &context, NULL, NULL, error)) return NO;
 
     NSMutableData *data = [NSMutableData dataWithLength:length];
     if (!data) return KREPMFail(error, @"allocation failed");
@@ -496,7 +485,10 @@ BOOL KREPMWrite(pid_t pid, uint64_t address, NSData *data, NSString **error) {
     if (!data) return KREPMFail(error, @"missing write data");
     size_t length = data.length;
     if (length == 0) return YES;
-    if (!krw_is_ready()) return KREPMFail(error, @"KRW is not initialized");
+    KREKernelBackend *backend = KREKernelBackendCurrent();
+    if (!KREKernelBackendReady(backend)) {
+        return KREPMFail(error, @"KRW is not initialized");
+    }
     if (length > kKREMaxTransfer) {
         return KREPMFail(error, @"length exceeds the 1 MiB transfer limit");
     }
@@ -508,10 +500,8 @@ BOOL KREPMWrite(pid_t pid, uint64_t address, NSData *data, NSString **error) {
         return KREPMFail(error,
             @"pm_write accepts user virtual addresses only");
     }
-    const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL,
-                             error)) return NO;
+    if (!KREPMResolveContext(pid, &context, NULL, NULL, error)) return NO;
     return KREPMWriteRangeWithContext(&context, address, data.bytes,
                                       length, error);
 }
@@ -520,11 +510,13 @@ void KREPMReadBatch(pid_t pid, const uint64_t *addresses, size_t count,
                     size_t size, uint8_t *output8, uint8_t *ok) {
     if (!addresses || !output8 || !ok) return;
     memset(ok, 0, count);
-    if (count == 0 || size == 0 || size > 8 || !krw_is_ready()) return;
-    const RCDemoLayout *layout = RCDemoCurrentLayout();
+    KREKernelBackend *backend = KREKernelBackendCurrent();
+    if (count == 0 || size == 0 || size > 8 ||
+        !KREKernelBackendReady(backend)) {
+        return;
+    }
     KREPMContext context;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL,
-                             NULL)) return;
+    if (!KREPMResolveContext(pid, &context, NULL, NULL, NULL)) return;
     for (size_t i = 0; i < count; ++i) {
         uint64_t address = addresses[i];
         uint64_t end = 0;
@@ -612,14 +604,16 @@ static NSString *KREProtectionString(uint32_t prot) {
 static BOOL KREReadRegions(KREPMContext *context, uint64_t map,
                            NSArray<NSDictionary<NSString *, id> *> **out,
                            NSString **error) {
-    uint64_t sentinel = map + kKREMapHdrOffset;
+    const KREKernelOffsets *offsets = &context->offsets;
+    uint32_t bits = offsets->kernelVaBits;
+    uint64_t sentinel = map + offsets->vmMapHdr;
     uint32_t nentries = 0;
-    if (!KREPMRead32(map + kKREMapHdrNEntriesOffset, &nentries) ||
+    if (!KREPMRead32(context, map + offsets->vmMapHdrNEntries, &nentries) ||
         nentries > kKREMaxRegions) {
         return KREPMFail(error, @"vm_map header did not validate");
     }
     uint64_t entry = 0;
-    if (!KREPMReadPointer(map + kKREMapHdrNextOffset, context->vaBits,
+    if (!KREPMReadPointer(context, map + offsets->vmMapHdrNext, bits,
                           &entry)) {
         return KREPMFail(error, @"vm_map first entry pointer is invalid");
     }
@@ -631,7 +625,7 @@ static BOOL KREReadRegions(KREPMContext *context, uint64_t map,
     uint64_t previousAddress = 0;
     for (uint64_t index = 0; index < limit; ++index) {
         if (!entry || entry == sentinel) break;
-        if (!KREPMIsKernelPointer(entry, context->vaBits)) {
+        if (!KREPMIsKernelPointer(entry, bits)) {
             if (regions.count == 0) {
                 return KREPMFail(error,
                     @"vm_map entry pointer did not validate");
@@ -640,10 +634,11 @@ static BOOL KREReadRegions(KREPMContext *context, uint64_t map,
         }
         uint64_t start = 0, end = 0, next = 0;
         uint32_t flags = 0, objectBits = 0;
-        if (!KREPMRead64(entry + kKREEntryStartOffset, &start) ||
-            !KREPMRead64(entry + kKREEntryEndOffset, &end) ||
-            !KREPMRead32(entry + kKREEntryFlagsOffset, &flags) ||
-            !KREPMRead32(entry + kKREEntryObjectOffset, &objectBits)) {
+        if (!KREPMRead64(context, entry + offsets->vmEntryStart, &start) ||
+            !KREPMRead64(context, entry + offsets->vmEntryEnd, &end) ||
+            !KREPMRead32(context, entry + offsets->vmEntryFlags, &flags) ||
+            !KREPMRead32(context, entry + offsets->vmEntryObject,
+                         &objectBits)) {
             if (regions.count == 0) {
                 return KREPMFail(error, @"vm_map entry fields were unreadable");
             }
@@ -657,8 +652,8 @@ static BOOL KREReadRegions(KREPMContext *context, uint64_t map,
             }
             break;
         }
-        uint32_t prot = (uint32_t)((flags >> kKREEntryProtShift) &
-                                   kKREEntryProtMask);
+        uint32_t prot = (uint32_t)((flags >> offsets->vmEntryProtShift) &
+                                   offsets->vmEntryProtMask);
         [regions addObject:@{
             @"start": @(start),
             @"end": @(end),
@@ -667,7 +662,7 @@ static BOOL KREReadRegions(KREPMContext *context, uint64_t map,
             @"protString": KREProtectionString(prot),
             @"isSubMap": @((objectBits & 3U) == 3U),
         }];
-        if (!KREPMReadPointer(entry + kKREEntryNextOffset, context->vaBits,
+        if (!KREPMReadPointer(context, entry + offsets->vmEntryNext, bits,
                               &next) || next == entry ||
             next == previousAddress) {
             break;
@@ -682,16 +677,57 @@ static BOOL KREReadRegions(KREPMContext *context, uint64_t map,
 NSArray<NSDictionary<NSString *, id> *> *
 KRERegions(pid_t pid, NSString **error) {
     if (error) *error = nil;
-    if (!krw_is_ready()) {
+    KREKernelBackend *backend = KREKernelBackendCurrent();
+    if (!KREKernelBackendReady(backend)) {
         KREPMFail(error, @"KRW is not initialized");
         return nil;
     }
-    const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
     uint64_t map = 0;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, &map,
-                             error)) return nil;
+    if (!KREPMResolveContext(pid, &context, NULL, &map, error)) return nil;
     NSArray<NSDictionary<NSString *, id> *> *regions = nil;
     if (!KREReadRegions(&context, map, &regions, error)) return nil;
     return regions ?: @[];
+}
+
+#pragma mark - Engine bridge wrappers (moved from engine_bridge.m)
+
+BOOL KREReadMemory(pid_t pid, uint64_t address, size_t length,
+                   NSData **output, NSString **error) {
+    if (!KREEngineReady()) {
+        if (error) *error = @"KRW is not ready; run the exploit first";
+        return NO;
+    }
+    return KREPMRead(pid, address, length, output, error);
+}
+
+BOOL KREWriteMemory(pid_t pid, uint64_t address, NSData *data,
+                    NSString **error) {
+    if (!KREEngineReady()) {
+        if (error) *error = @"KRW is not ready; run the exploit first";
+        return NO;
+    }
+    BOOL ok = KREPMWrite(pid, address, data, error);
+    if (!ok) {
+        KRELogFormat(@"[write] pid=%d addr=0x%llx len=%lu refused/failed: %@",
+            pid, address, (unsigned long)data.length,
+            (error && *error) ? *error : @"unknown error");
+    }
+    return ok;
+}
+
+NSArray<NSDictionary<NSString *, id> *> *
+KREListRegions(pid_t pid, NSString **error) {
+    if (!KREEngineReady()) {
+        if (error) *error = @"KRW is not ready; run the exploit first";
+        return nil;
+    }
+    NSArray<NSDictionary<NSString *, id> *> *regions = KRERegions(pid, error);
+    if (regions) {
+        KRELogFormat(@"[regions] pid=%d listed %lu vm_map regions",
+            pid, (unsigned long)regions.count);
+    } else if (error && *error) {
+        KRELogFormat(@"[regions] pid=%d failed: %@", pid, *error);
+    }
+    return regions;
 }

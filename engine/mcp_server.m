@@ -1,13 +1,10 @@
 #import "mcp_server.h"
 
-#import "FloatingHUD.h"
 #import "FloatingSystem.h"
 #import "engine_bridge.h"
 #import "engine_js.h"
 #import "engine_log.h"
-#import "engine_mem.h"
-#import "engine_process.h"
-#import "h5gg_engine.h"
+#import "engine_mcp_dispatch.h"
 #import "krw.h"
 
 #import <arpa/inet.h>
@@ -25,7 +22,6 @@
 
 static const size_t kKREMCPMaxHeaderBytes = 64 * 1024;
 static const size_t kKREMCPMaxBodyBytes = 8 * 1024 * 1024;
-static const NSUInteger kKREMCPMaxReadLength = 65536;
 static const NSUInteger kKREMCPMaxScriptBytes = 8 * 1024 * 1024;
 
 @class KREMCPServer;
@@ -105,64 +101,12 @@ static NSString *KREMCPStringArg(NSDictionary *arguments, NSString *key) {
     return nil;
 }
 
-static BOOL KREMCPHasArg(NSDictionary *arguments, NSString *key) {
-    id value = arguments[key];
-    return value != nil && ![value isKindOfClass:NSNull.class];
-}
-
 static NSInteger KREMCPIntegerArg(NSDictionary *arguments, NSString *key,
                                   NSInteger fallback) {
     id value = arguments[key];
     if ([value isKindOfClass:NSNumber.class]) return [value integerValue];
     if ([value isKindOfClass:NSString.class]) return [value integerValue];
     return fallback;
-}
-
-static uint64_t KREMCPUInt64Arg(NSDictionary *arguments, NSString *key,
-                                uint64_t fallback) {
-    id value = arguments[key];
-    if ([value isKindOfClass:NSNumber.class]) {
-        return [value unsignedLongLongValue];
-    }
-    if ([value isKindOfClass:NSString.class]) {
-        NSString *trimmed = [value stringByTrimmingCharactersInSet:
-            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([trimmed hasPrefix:@"0x"] || [trimmed hasPrefix:@"0X"]) {
-            uint64_t parsed = 0;
-            if (KREParseHexUInt64(trimmed, &parsed)) return parsed;
-            return fallback;
-        }
-        return strtoull(trimmed.UTF8String, NULL, 10);
-    }
-    return fallback;
-}
-
-static BOOL KREMCPParseAddress(id raw, uint64_t *address) {
-    if (!address) return NO;
-    NSString *text = nil;
-    if ([raw isKindOfClass:NSString.class]) {
-        text = raw;
-    } else if ([raw isKindOfClass:NSNumber.class]) {
-        *address = [raw unsignedLongLongValue];
-        return YES;
-    }
-    if (!text) return NO;
-    NSString *trimmed = [text stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (trimmed.length == 0) return NO;
-    if ([trimmed hasPrefix:@"0x"] || [trimmed hasPrefix:@"0X"]) {
-        return KREParseHexUInt64(trimmed, address);
-    }
-    const char *c = trimmed.UTF8String;
-    errno = 0;
-    char *end = NULL;
-    unsigned long long value = strtoull(c, &end, 10);
-    if (errno == 0 && end && end != c && *end == '\0') {
-        *address = (uint64_t)value;
-        return YES;
-    }
-    // Also accept bare hexadecimal (e.g. "deadbeef").
-    return KREParseHexUInt64(trimmed, address);
 }
 
 static NSString *KREMCPScriptsDirectory(void) {
@@ -201,12 +145,6 @@ static NSString *KREMCPSanitizeScriptName(NSString *raw,
         isHTML = [lower hasSuffix:@".html"];
     }
     return (isJS || isHTML) ? name : nil;
-}
-
-static NSString *KREMCPTrim(NSString *text) {
-    if (!text) return @"";
-    return [text stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
 static NSString *KREMCPFetchURLString(NSURL *url, NSString **error) {
@@ -273,26 +211,6 @@ static NSString *KREMCPFetchURLString(NSURL *url, NSString **error) {
     return text;
 }
 
-static NSString *KREMCPAsciiDump(NSData *data, NSUInteger maxBytes) {
-    const uint8_t *bytes = data.bytes;
-    NSUInteger length = MIN(data.length, maxBytes);
-    NSMutableString *ascii = [NSMutableString string];
-    for (NSUInteger offset = 0; offset < length; offset += 16) {
-        NSUInteger count = MIN((NSUInteger)16, length - offset);
-        [ascii appendFormat:@"%08lx  ", (unsigned long)offset];
-        for (NSUInteger i = 0; i < count; ++i) {
-            uint8_t c = bytes[offset + i];
-            [ascii appendFormat:@"%c", (c >= 0x20 && c <= 0x7e) ? (char)c : '.'];
-        }
-        [ascii appendString:@"\n"];
-    }
-    if (data.length > maxBytes) {
-        [ascii appendFormat:@"... (%lu more bytes)\n",
-            (unsigned long)(data.length - maxBytes)];
-    }
-    return ascii;
-}
-
 #pragma mark - MCP tool definitions
 
 static NSDictionary *KREMCPTool(NSString *name, NSString *description,
@@ -306,82 +224,18 @@ static NSDictionary *KREMCPTool(NSString *name, NSString *description,
     return @{@"name": name, @"description": description, @"inputSchema": schema};
 }
 
-static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
-    NSDictionary *pidProp = @{@"type": @"integer",
-        @"description": @"Process id (defaults to the attached process)"};
+// App-only tools. The portable engine tools (engine_status, list_processes,
+// attach, list_regions, read_memory, write_memory, get_value, set_value,
+// scan_number, get_results, clear_results, write_gate) come from
+// KREEngineMCPToolDefinitions() in engine/engine_mcp_dispatch.m.
+static NSArray<NSDictionary *> *KREMCPAppToolDefinitions(void) {
     return @[
-        KREMCPTool(@"engine_status",
-            @"Exploit stage/status, kernel base/slide, carrier, attached process, write mode, scan state, MCP info, and Floating System (overlay/HUD) stub status.",
-            @{}, @[]),
         KREMCPTool(@"run_exploit",
             @"Run the KRW exploit flow in the app (KASLR -> ANE -> carrier -> layout -> pm self-test) and return the result. Blocking; refused while another exploit operation is in progress. The write gate stays closed. The app UI resyncs when it finishes.",
             @{}, @[]),
         KREMCPTool(@"stop_exploit",
             @"Stop KRW, restore kernel state, clear scan results/JS context/attached target, and close the write gate. Blocking; refused while another exploit operation is in progress.",
             @{}, @[]),
-        KREMCPTool(@"list_processes",
-            @"Lightweight running-process list via kernel R/W allproc walk (kernel_task excluded): pid, name, uid, gid, kaddr, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, or kaddr.",
-            @{@"search": @{@"type": @"string",
-                  @"description": @"Optional substring filter (name, pid, uid, gid, kaddr)"}},
-            @[]),
-        KREMCPTool(@"attach",
-            @"Attach to a process by pid or name. Memory/scan tools then default to it.",
-            @{@"pid": @{@"type": @"integer"},
-              @"name": @{@"type": @"string",
-                  @"description": @"Process name, e.g. SpringBoard or the game name"}},
-            @[]),
-        KREMCPTool(@"list_regions",
-            @"List target vm_map regions (start/end/size/prot) and detected Mach-O modules.",
-            @{@"pid": pidProp}, @[]),
-        KREMCPTool(@"read_memory",
-            @"Read process memory (max 65536 bytes). Returns hex followed by an ASCII dump.",
-            @{@"addr": @{@"type": @"string",
-                  @"description": @"User virtual address, hex (0x...) or decimal"},
-              @"length": @{@"type": @"integer", @"description": @"1..65536 bytes"},
-              @"pid": pidProp},
-            @[@"addr", @"length"]),
-        KREMCPTool(@"write_memory",
-            @"Write hex bytes to process memory and verify by readback. Refused while read-only mode is active.",
-            @{@"addr": @{@"type": @"string"},
-              @"hexdata": @{@"type": @"string",
-                  @"description": @"Hex bytes, e.g. 01 02 0a ff or 01020aff"},
-              @"pid": pidProp},
-            @[@"addr", @"hexdata"]),
-        KREMCPTool(@"get_value",
-            @"Read a typed value (I8/U8/I16/U16/I32/U32/I64/U64/F32/F64). H5GG-compatible.",
-            @{@"addr": @{@"type": @"string"},
-              @"type": @{@"type": @"string"},
-              @"pid": pidProp},
-            @[@"addr", @"type"]),
-        KREMCPTool(@"set_value",
-            @"Write a typed value and verify by readback. Refused while read-only mode is active.",
-            @{@"addr": @{@"type": @"string"},
-              @"type": @{@"type": @"string"},
-              @"value": @{@"type": @"string"},
-              @"pid": pidProp},
-            @[@"addr", @"type", @"value"]),
-        KREMCPTool(@"scan_number",
-            @"H5GG searchNumber: first call scans writable regions in [start,end) for exact value or range a~b; later calls refine existing results (mode=next forces a next scan; mode=new clears first). maxBytes bounds bytes read (default 16 MiB, max 256 MiB).",
-            @{@"value": @{@"type": @"string",
-                  @"description": @"Exact value or range a~b"},
-              @"type": @{@"type": @"string",
-                  @"description": @"I8/U8/I16/U16/I32/U32/I64/U64/F32/F64"},
-              @"start": @{@"type": @"string", @"description": @"Hex/decimal start (default 0x0)"},
-              @"end": @{@"type": @"string", @"description": @"Hex/decimal end (default 0x8000000000)"},
-              @"maxBytes": @{@"type": @"integer",
-                  @"description": @"Optional scan budget in bytes (max 256 MiB)"},
-              @"mode": @{@"type": @"string",
-                  @"enum": @[@"auto", @"new", @"next"],
-                  @"description": @"auto (default): first/next; new: clear then scan; next: refine"}},
-            @[@"value", @"type"]),
-        KREMCPTool(@"get_results",
-            @"Return current scan candidates (address, current value, type).",
-            @{@"count": @{@"type": @"integer",
-                  @"description": @"Max results to return (default 100, max 10000)"},
-              @"offset": @{@"type": @"integer", @"description": @"Skip count (default 0)"}},
-            @[]),
-        KREMCPTool(@"clear_results",
-            @"Clear scan results and start a fresh search next time.", @{}, @[]),
         KREMCPTool(@"eval_js",
             @"Evaluate JavaScript in the engine's JavaScriptCore context (h5gg.*, krw.*, and hud.* available) and return the result as text/JSON. Large results and full JavaScript errors are returned.",
             @{@"code": @{@"type": @"string"}}, @[@"code"]),
@@ -441,6 +295,13 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
     ];
 }
 
+static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
+    NSMutableArray<NSDictionary *> *tools =
+        [NSMutableArray arrayWithArray:KREEngineMCPToolDefinitions()];
+    [tools addObjectsFromArray:KREMCPAppToolDefinitions()];
+    return tools;
+}
+
 #pragma mark - MCP tools
 
 static NSDictionary *KREMCPText(NSString *text, BOOL isError) {
@@ -454,43 +315,52 @@ static NSDictionary *KREMCPJSONResult(id object, BOOL isError) {
     return KREMCPText(KREMCPJSONString(object) ?: @"{}", isError);
 }
 
+// Extra fields merged into KREEngineMCPDispatch's engine_status.
+static NSDictionary<NSString *, id> *KREMCPStatusExtras(void *context) {
+    (void)context;
+    KREMCPServer *server = [KREMCPServer sharedServer];
+    return @{
+        @"build": @"v3-clean",
+        @"phase": @"v3-clean",
+        @"app": @"KRW Engine",
+        @"exploitStage": KREExploitStageName(KREExploitStageNow()),
+        @"exploitOperationBusy": @(KREExploitOperationBusy()),
+        @"carrier": KRECarrierText() ?: @"-",
+        @"mcpRunning": @(server.isRunning),
+        @"mcpPort": @(server.port),
+        @"mcpEndpoint": server.endpointURL ?: @"",
+        @"summary": KREExploitSummary() ?: @"",
+        @"failure": KREExploitFailureText() ?: @"",
+        @"overlay": FloatingSystemStatus(),
+    };
+}
+
+static NSDictionary *KREMCPDispatchCoreTool(NSString *toolName,
+                                            NSDictionary *arguments,
+                                            BOOL *isErrorOut) {
+    NSString *argumentsJSON = KREMCPJSONString(arguments) ?: @"{}";
+    NSString *resultJSON = KREEngineMCPDispatch(toolName, argumentsJSON);
+    NSData *data = [resultJSON dataUsingEncoding:NSUTF8StringEncoding];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
+                                                       options:0
+                                                         error:nil] : nil;
+    if (![parsed isKindOfClass:NSDictionary.class]) {
+        *isErrorOut = YES;
+        return KREMCPText(@"engine tool dispatch failed", YES);
+    }
+    BOOL isError = [parsed[@"isError"] boolValue];
+    id content = parsed[@"content"];
+    if (![content isKindOfClass:NSArray.class]) content = @[];
+    *isErrorOut = isError;
+    return @{@"content": content, @"isError": @(isError)};
+}
+
 static NSDictionary *KREMCPHandleTool(NSString *toolName,
                                       NSDictionary *arguments,
                                       BOOL *isErrorOut) {
     *isErrorOut = NO;
-    if ([toolName isEqualToString:@"engine_status"]) {
-        KRWInfo info = krw_info();
-        KREMCPServer *server = [KREMCPServer sharedServer];
-        NSDictionary *status = @{
-            @"version": KREEngineVersion(),
-            @"build": @"v3-clean",
-            @"phase": @"v3-clean",
-            @"app": @"KRW Engine",
-            @"exploitStage": KREExploitStageName(KREExploitStageNow()),
-            @"exploitReady": @(KREExploitReady()),
-            @"exploitOperationBusy": @(KREExploitOperationBusy()),
-            @"krwActive": @(krw_is_ready()),
-            @"kernelBase": [NSString stringWithFormat:@"0x%llx", info.kernelBase],
-            @"kernelSlide": [NSString stringWithFormat:@"0x%llx", info.kernelSlide],
-            @"carrier": KRECarrierText() ?: @"-",
-            @"attachedPid": @(KREAttachedPID()),
-            @"attachedName": KREAttachedName() ?: @"",
-            @"attachedUid": @(KREAttachedUID()),
-            @"attachedGid": @(KREAttachedGID()),
-            @"attachedKaddr": [NSString stringWithFormat:@"0x%llx",
-                KREAttachedKaddr()],
-            @"writeEnabled": @(KREWriteAccessEnabled()),
-            @"readOnly": @(!KREWriteAccessEnabled()),
-            @"scanBudget": @(KREH5GGScanBudget()),
-            @"resultCount": @(KREH5GGResultsCount()),
-            @"mcpRunning": @(server.isRunning),
-            @"mcpPort": @(server.port),
-            @"mcpEndpoint": server.endpointURL ?: @"",
-            @"summary": KREExploitSummary() ?: @"",
-            @"failure": KREExploitFailureText() ?: @"",
-            @"overlay": FloatingSystemStatus(),
-        };
-        return KREMCPText(KREMCPJSONStringPretty(status) ?: @"{}", NO);
+    if (KREEngineMCPIsCoreTool(toolName)) {
+        return KREMCPDispatchCoreTool(toolName, arguments, isErrorOut);
     }
     if ([toolName isEqualToString:@"run_exploit"] ||
         [toolName isEqualToString:@"stop_exploit"]) {
@@ -517,308 +387,6 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
         };
         *isErrorOut = !ok;
         return KREMCPJSONResult(payload, !ok);
-    }
-    if ([toolName isEqualToString:@"list_processes"]) {
-        if (!KREExploitReady()) {
-            *isErrorOut = YES;
-            return KREMCPText(@"KRW is not ready; run Run Exploit first.", YES);
-        }
-        NSString *error = nil;
-        NSString *search = KREMCPStringArg(arguments, @"search");
-        NSArray<NSDictionary<NSString *, id> *> *list =
-            KREListProcessesMatching(search, &error);
-        if (!list) {
-            *isErrorOut = YES;
-            return KREMCPText(error ?: @"process listing failed", YES);
-        }
-        NSMutableArray *rows = [NSMutableArray arrayWithCapacity:list.count];
-        for (NSDictionary<NSString *, id> *process in list) {
-            if ([process[@"pid"] intValue] <= 0) continue;
-            [rows addObject:@{
-                @"pid": process[@"pid"] ?: @0,
-                @"name": process[@"name"] ?: @"?",
-                @"uid": process[@"uid"] ?: @0,
-                @"gid": process[@"gid"] ?: @0,
-                @"kaddr": process[@"proc"] ?: @"0x0",
-                @"nameSource": process[@"nameSource"] ?: @"unknown",
-            }];
-        }
-        return KREMCPJSONResult(rows, NO);
-    }
-    if ([toolName isEqualToString:@"attach"]) {
-        if (!KREExploitReady()) {
-            *isErrorOut = YES;
-            return KREMCPText(@"KRW is not ready; run Run Exploit first.", YES);
-        }
-        NSString *error = nil;
-        NSArray<NSDictionary<NSString *, id> *> *list =
-            KREListProcessesMatching(nil, &error);
-        if (!list) {
-            *isErrorOut = YES;
-            return KREMCPText(error ?: @"process listing failed", YES);
-        }
-        NSDictionary *match = nil;
-        id pidValue = arguments[@"pid"];
-        NSString *name = KREMCPStringArg(arguments, @"name");
-        if (pidValue != nil && ![pidValue isKindOfClass:NSNull.class]) {
-            NSInteger wanted = KREMCPIntegerArg(arguments, @"pid", 0);
-            if (wanted <= 0) {
-                *isErrorOut = YES;
-                return KREMCPText(@"kernel_task (pid 0) and invalid pids are not supported; pass an app process pid", YES);
-            }
-            for (NSDictionary *process in list) {
-                if ([process[@"pid"] integerValue] == wanted) {
-                    match = process;
-                    break;
-                }
-            }
-            if (!match) {
-                *isErrorOut = YES;
-                return KREMCPText([NSString stringWithFormat:@"pid %ld not found", (long)wanted], YES);
-            }
-        } else if (name.length) {
-            NSMutableArray *exact = [NSMutableArray array];
-            NSMutableArray *folded = [NSMutableArray array];
-            for (NSDictionary *process in list) {
-                if ([process[@"pid"] intValue] <= 0) continue;
-                NSString *processName = process[@"name"] ?: @"";
-                if ([processName isEqualToString:name]) [exact addObject:process];
-                if ([processName caseInsensitiveCompare:name] == NSOrderedSame) {
-                    [folded addObject:process];
-                }
-            }
-            NSArray *matches = exact.count ? exact : folded;
-            if (matches.count > 1) {
-                *isErrorOut = YES;
-                NSMutableArray *pids = [NSMutableArray array];
-                for (NSDictionary *process in matches) [pids addObject:process[@"pid"] ?: @0];
-                return KREMCPText([NSString stringWithFormat:
-                    @"multiple processes named %@ (pids %@); pass pid", name,
-                    [pids componentsJoinedByString:@","]], YES);
-            }
-            if (matches.count == 0) {
-                *isErrorOut = YES;
-                return KREMCPText([NSString stringWithFormat:@"process not found: %@", name], YES);
-            }
-            match = matches.firstObject;
-        } else {
-            *isErrorOut = YES;
-            return KREMCPText(@"attach requires pid or name", YES);
-        }
-        int pid = [match[@"pid"] intValue];
-        if (pid <= 0) {
-            *isErrorOut = YES;
-            return KREMCPText(@"kernel_task (pid 0) is not supported", YES);
-        }
-        NSString *foundName = match[@"name"] ?: @"?";
-        NSNumber *foundUID = match[@"uid"] ?: @0;
-        NSNumber *foundGID = match[@"gid"] ?: @0;
-        NSString *foundKaddrText = match[@"proc"] ?: @"0x0";
-        uint64_t foundKaddr = 0;
-        KREParseHexUInt64(foundKaddrText, &foundKaddr);
-        KREH5GGClearResults();
-        KRESetAttachedProcessInfo((pid_t)pid, foundName,
-                                  foundUID.unsignedIntValue,
-                                  foundGID.unsignedIntValue, foundKaddr);
-        KRELogFormat(@"[mcp] attach pid=%d name=%@ uid=%@ gid=%@ kaddr=%@",
-            pid, foundName, foundUID, foundGID, foundKaddrText);
-        return KREMCPJSONResult(@{
-            @"pid": @(pid),
-            @"name": foundName,
-            @"uid": foundUID,
-            @"gid": foundGID,
-            @"kaddr": foundKaddrText,
-        }, NO);
-    }
-    if ([toolName isEqualToString:@"list_regions"]) {
-        if (!KREExploitReady()) {
-            *isErrorOut = YES;
-            return KREMCPText(@"KRW is not ready; run Run Exploit first.", YES);
-        }
-        int pid = (int)KREMCPIntegerArg(arguments, @"pid", KREAttachedPID());
-        if (pid <= 0) {
-            *isErrorOut = YES;
-            return KREMCPText(@"no process attached (pass pid or call attach)", YES);
-        }
-        NSString *regionError = nil;
-        NSArray<NSDictionary<NSString *, id> *> *regions =
-            KREListRegions((pid_t)pid, &regionError);
-        if (!regions) {
-            *isErrorOut = YES;
-            return KREMCPText(regionError ?: @"region listing failed", YES);
-        }
-        NSMutableArray *regionRows = [NSMutableArray arrayWithCapacity:regions.count];
-        for (NSDictionary<NSString *, id> *region in regions) {
-            uint64_t start = [region[@"start"] unsignedLongLongValue];
-            uint64_t end = [region[@"end"] unsignedLongLongValue];
-            [regionRows addObject:@{
-                @"start": [NSString stringWithFormat:@"0x%llx", start],
-                @"end": [NSString stringWithFormat:@"0x%llx", end],
-                @"size": @(end - start),
-                @"prot": region[@"prot"] ?: @0,
-                @"protString": region[@"protString"] ?: @"---",
-                @"isSubMap": region[@"isSubMap"] ?: @NO,
-            }];
-        }
-        NSArray *modules = KREH5GGRangesList((pid_t)pid, @"", NULL) ?: @[];
-        NSDictionary *payload = @{@"pid": @(pid),
-            @"regions": regionRows, @"modules": modules};
-        return KREMCPText(KREMCPJSONStringPretty(payload) ?: @"{}", NO);
-    }
-    if ([toolName isEqualToString:@"read_memory"]) {
-        if (!KREExploitReady()) {
-            *isErrorOut = YES;
-            return KREMCPText(@"KRW is not ready; run Run Exploit first.", YES);
-        }
-        int pid = (int)KREMCPIntegerArg(arguments, @"pid", KREAttachedPID());
-        if (pid <= 0) {
-            *isErrorOut = YES;
-            return KREMCPText(@"no process attached (pass pid or call attach)", YES);
-        }
-        uint64_t address = 0;
-        if (!KREMCPParseAddress(arguments[@"addr"], &address)) {
-            *isErrorOut = YES;
-            return KREMCPText(@"addr must be a hex (0x...) or decimal address", YES);
-        }
-        NSInteger length = KREMCPIntegerArg(arguments, @"length", 0);
-        if (length <= 0 || (NSUInteger)length > kKREMCPMaxReadLength) {
-            *isErrorOut = YES;
-            return KREMCPText(@"length must be 1..65536", YES);
-        }
-        NSData *data = nil;
-        NSString *error = nil;
-        if (!KREReadMemory((pid_t)pid, address, (size_t)length, &data, &error)) {
-            *isErrorOut = YES;
-            return KREMCPText(error ?: @"memory read failed", YES);
-        }
-        const uint8_t *bytes = data.bytes;
-        NSMutableString *hex = [NSMutableString stringWithCapacity:data.length * 2];
-        for (NSUInteger i = 0; i < data.length; ++i) {
-            [hex appendFormat:@"%02x", bytes[i]];
-        }
-        NSString *ascii = KREMCPAsciiDump(data, 4096);
-        NSString *text = [NSString stringWithFormat:@"%@\n\nASCII:\n%@", hex, ascii];
-        return KREMCPText(text, NO);
-    }
-    if ([toolName isEqualToString:@"write_memory"]) {
-        if (!KREWriteAccessEnabled()) {
-            *isErrorOut = YES;
-            return KREMCPText(@"read-only mode: enable memory writes (opt-in) in KRW Engine Settings first.", YES);
-        }
-        if (!KREExploitReady()) {
-            *isErrorOut = YES;
-            return KREMCPText(@"KRW is not ready; run Run Exploit first.", YES);
-        }
-        int pid = (int)KREMCPIntegerArg(arguments, @"pid", KREAttachedPID());
-        if (pid <= 0) {
-            *isErrorOut = YES;
-            return KREMCPText(@"no process attached (pass pid or call attach)", YES);
-        }
-        uint64_t address = 0;
-        if (!KREMCPParseAddress(arguments[@"addr"], &address)) {
-            *isErrorOut = YES;
-            return KREMCPText(@"addr must be a hex (0x...) or decimal address", YES);
-        }
-        NSData *data = KREParseHexBytes(KREMCPStringArg(arguments, @"hexdata"));
-        if (!data || data.length == 0) {
-            *isErrorOut = YES;
-            return KREMCPText(@"hexdata must contain whole hex bytes (e.g. 01 02 ff)", YES);
-        }
-        NSString *error = nil;
-        if (!KREWriteMemory((pid_t)pid, address, data, &error)) {
-            *isErrorOut = YES;
-            return KREMCPText(error ?: @"memory write failed", YES);
-        }
-        KRELogFormat(@"[mcp] write_memory pid=%d addr=0x%llx len=%lu ok",
-            pid, address, (unsigned long)data.length);
-        return KREMCPText([NSString stringWithFormat:@"wrote %lu byte(s) to 0x%llx (readback verified)",
-            (unsigned long)data.length, address], NO);
-    }
-    if ([toolName isEqualToString:@"get_value"]) {
-        int pid = (int)KREMCPIntegerArg(arguments, @"pid", KREAttachedPID());
-        if (pid <= 0) {
-            *isErrorOut = YES;
-            return KREMCPText(@"no process attached (pass pid or call attach)", YES);
-        }
-        NSString *address = KREMCPStringArg(arguments, @"addr");
-        NSString *type = KREMCPStringArg(arguments, @"type");
-        NSString *error = nil;
-        NSString *value = KREH5GGGetValue((pid_t)pid, address ?: @"", type ?: @"", &error);
-        if (error.length) {
-            *isErrorOut = YES;
-            return KREMCPText(error, YES);
-        }
-        return KREMCPText(value ?: @"", NO);
-    }
-    if ([toolName isEqualToString:@"set_value"]) {
-        if (!KREWriteAccessEnabled()) {
-            *isErrorOut = YES;
-            return KREMCPText(@"read-only mode: enable memory writes (opt-in) in KRW Engine Settings first.", YES);
-        }
-        int pid = (int)KREMCPIntegerArg(arguments, @"pid", KREAttachedPID());
-        if (pid <= 0) {
-            *isErrorOut = YES;
-            return KREMCPText(@"no process attached (pass pid or call attach)", YES);
-        }
-        NSString *address = KREMCPStringArg(arguments, @"addr");
-        NSString *type = KREMCPStringArg(arguments, @"type");
-        NSString *value = KREMCPStringArg(arguments, @"value");
-        NSString *error = nil;
-        if (!KREH5GGSetValue((pid_t)pid, address ?: @"", value ?: @"",
-                             type ?: @"", &error)) {
-            *isErrorOut = YES;
-            return KREMCPText(error ?: @"set_value failed", YES);
-        }
-        KRELogFormat(@"[mcp] set_value pid=%d addr=%@ type=%@ value=%@ ok",
-            pid, address ?: @"", type ?: @"", value ?: @"");
-        return KREMCPText(@"ok", NO);
-    }
-    if ([toolName isEqualToString:@"scan_number"]) {
-        NSString *value = KREMCPStringArg(arguments, @"value");
-        NSString *type = KREMCPStringArg(arguments, @"type");
-        if (!value.length || !type.length) {
-            *isErrorOut = YES;
-            return KREMCPText(@"scan_number requires value and type", YES);
-        }
-        NSString *start = KREMCPStringArg(arguments, @"start") ?: @"0x0";
-        NSString *end = KREMCPStringArg(arguments, @"end") ?: @"0x8000000000";
-        uint64_t maxBytes = KREMCPUInt64Arg(arguments, @"maxBytes", 0);
-        NSString *mode = [KREMCPTrim(KREMCPStringArg(arguments, @"mode")) lowercaseString];
-        if (mode.length == 0) mode = @"auto";
-        if (![mode isEqualToString:@"auto"] && ![mode isEqualToString:@"new"] &&
-            ![mode isEqualToString:@"next"]) {
-            *isErrorOut = YES;
-            return KREMCPText(@"mode must be auto, new, or next", YES);
-        }
-        if ([mode isEqualToString:@"new"]) {
-            KREH5GGClearResults();
-        }
-        NSString *error = nil;
-        NSDictionary *stats = nil;
-        if ([mode isEqualToString:@"next"]) {
-            stats = KREH5GGNext(value, type, &error);
-        } else {
-            stats = KREH5GGSearchNumber(value, type, start, end, maxBytes, &error);
-        }
-        if (!stats) {
-            *isErrorOut = YES;
-            return KREMCPText(error ?: @"scan failed", YES);
-        }
-        return KREMCPJSONResult(stats, NO);
-    }
-    if ([toolName isEqualToString:@"get_results"]) {
-        NSInteger count = KREMCPIntegerArg(arguments, @"count", 100);
-        if (count <= 0) count = 100;
-        if (count > 10000) count = 10000;
-        NSInteger offset = KREMCPIntegerArg(arguments, @"offset", 0);
-        if (offset < 0) offset = 0;
-        NSArray<NSDictionary<NSString *, id> *> *rows =
-            KREH5GGGetResults(count, offset);
-        return KREMCPJSONResult(rows ?: @[], NO);
-    }
-    if ([toolName isEqualToString:@"clear_results"]) {
-        KREH5GGClearResults();
-        return KREMCPText(@"cleared", NO);
     }
     if ([toolName isEqualToString:@"eval_js"]) {
         NSString *code = KREMCPStringArg(arguments, @"code");
@@ -1120,6 +688,10 @@ static void *KREMCPAcceptThread(void *arg) {
 }
 
 @implementation KREMCPServer
+
++ (void)load {
+    KREEngineRuntimeSetStatusExtrasProvider(KREMCPStatusExtras, NULL);
+}
 
 + (instancetype)sharedServer {
     static KREMCPServer *server;

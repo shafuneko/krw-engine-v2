@@ -2,11 +2,12 @@
 
 #import "FloatingHUD.h"
 #import "FloatingSystem.h"
-#import "engine_bridge.h"
 #import "engine_log.h"
 #import "engine_mem.h"
 #import "engine_process.h"
-#import "krw.h"
+#import "kre_engine_runtime.h"
+#import "kre_engine_util.h"
+#import "kre_kernel_backend.h"
 
 #import <errno.h>
 #import <mach-o/loader.h>
@@ -548,7 +549,7 @@ static BOOL KREH5GGScanBufferLocked(uint64_t base, const uint8_t *buffer,
 static NSDictionary<NSString *, id> *KREH5GGFirstScanLocked(
     pid_t pid, const KREH5GGMatch *match, uint64_t from, uint64_t to,
     uint64_t maxBytes, NSString **error) {
-    if (!KREExploitReady()) {
+    if (!KREEngineReady()) {
         KREH5GGFail(error, @"KRW is not ready; run the exploit first");
         return nil;
     }
@@ -703,7 +704,7 @@ static NSDictionary<NSString *, id> *KREH5GGFirstScanLocked(
 
 static NSDictionary<NSString *, id> *KREH5GGNextScanLocked(
     pid_t pid, const KREH5GGMatch *match, NSString **error) {
-    if (!KREExploitReady()) {
+    if (!KREEngineReady()) {
         KREH5GGFail(error, @"KRW is not ready; run the exploit first");
         return nil;
     }
@@ -767,7 +768,7 @@ static NSDictionary<NSString *, id> *KREH5GGNextScanLocked(
 
 static NSArray<NSDictionary<NSString *, id> *> *KREH5GGBuildModulesLocked(
     pid_t pid, NSString **error) {
-    if (!KREExploitReady()) {
+    if (!KREEngineReady()) {
         KREH5GGFail(error, @"KRW is not ready; run the exploit first");
         return nil;
     }
@@ -905,7 +906,7 @@ static NSDictionary<NSString *, id> *KREH5GGAnnotateStats(
 static NSDictionary<NSString *, id> *KREH5GGSearchNumberLocked(
     NSString *value, NSString *type, NSString *memoryFrom, NSString *memoryTo,
     uint64_t maxBytes, NSString **error) {
-    if (!KREExploitReady()) {
+    if (!KREEngineReady()) {
         KREH5GGFail(error, @"KRW is not ready; run the exploit first");
         return nil;
     }
@@ -972,7 +973,7 @@ NSDictionary<NSString *, id> *KREH5GGNext(NSString *value, NSString *type,
     NSRecursiveLock *lock = KREH5GGLock();
     [lock lock];
     @try {
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGFail(error, @"KRW is not ready; run the exploit first");
             return nil;
         }
@@ -1013,7 +1014,7 @@ NSDictionary<NSString *, id> *KREH5GGSearchNearby(
     NSRecursiveLock *lock = KREH5GGLock();
     [lock lock];
     @try {
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGFail(error, @"KRW is not ready; run the exploit first");
             return nil;
         }
@@ -1147,7 +1148,7 @@ KREH5GGGetResults(NSInteger maxCount, NSInteger skipCount) {
         pid_t pid = KREAttachedPID();
         KREH5GGType type = gH5LastSearchType;
         size_t valueSize = KREH5GGTypeSize(type);
-        if (pid <= 0 || valueSize == 0 || !KREExploitReady() ||
+        if (pid <= 0 || valueSize == 0 || !KREEngineReady() ||
             (NSUInteger)skipCount >= gH5ResultCount || maxCount == 0) {
             return @[];
         }
@@ -1205,7 +1206,7 @@ NSString *KREH5GGGetValue(pid_t pid, NSString *address, NSString *typeText,
     NSRecursiveLock *lock = KREH5GGLock();
     [lock lock];
     @try {
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGFail(error, @"KRW is not ready; run the exploit first");
             return @"";
         }
@@ -1249,7 +1250,7 @@ BOOL KREH5GGSetValue(pid_t pid, NSString *address, NSString *value,
                 @"read-only mode: write access is disabled (opt-in in KRW Engine)");
             return NO;
         }
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGFail(error, @"KRW is not ready; run the exploit first");
             return NO;
         }
@@ -1297,7 +1298,7 @@ NSInteger KREH5GGEditAll(NSString *value, NSString *typeText,
                 @"read-only mode: write access is disabled (opt-in in KRW Engine)");
             return 0;
         }
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGFail(error, @"KRW is not ready; run the exploit first");
             return 0;
         }
@@ -1339,7 +1340,7 @@ KREH5GGRangesList(pid_t pid, NSString *filter, NSString **error) {
     NSRecursiveLock *lock = KREH5GGLock();
     [lock lock];
     @try {
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGFail(error, @"KRW is not ready; run the exploit first");
             return nil;
         }
@@ -1604,7 +1605,7 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
         return NSNull.null;
     }
     if ([cmd isEqualToString:@"h5gg.getProcList"]) {
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGSetLastErrorLocked(@"KRW is not ready; run the exploit first");
             return NSNull.null;
         }
@@ -1634,7 +1635,7 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
         return rows;
     }
     if ([cmd isEqualToString:@"h5gg.setTargetProc"]) {
-        if (!KREExploitReady()) {
+        if (!KREEngineReady()) {
             KREH5GGSetLastErrorLocked(@"KRW is not ready; run the exploit first");
             return @NO;
         }
@@ -1756,12 +1757,12 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
         return @NO;
     }
     if ([cmd isEqualToString:@"krw.status"]) {
-        KRWInfo info = krw_info();
+        KREKernelBackend *backend = KREKernelBackendCurrent();
         return @{
             @"version": KREEngineVersion(),
             @"h5ggVersion": @(kKREH5GGVersionNumber),
-            @"exploitReady": @(KREExploitReady()),
-            @"krwActive": @(krw_is_ready()),
+            @"exploitReady": @(KREEngineReady()),
+            @"krwActive": @(KREKernelBackendReady(backend)),
             @"writeEnabled": @(KREWriteAccessEnabled()),
             @"attachedPid": @(KREAttachedPID()),
             @"attachedName": KREAttachedName() ?: @"",
@@ -1769,8 +1770,8 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
             @"attachedGid": @(KREAttachedGID()),
             @"attachedKaddr": [NSString stringWithFormat:@"0x%llx",
                 KREAttachedKaddr()],
-            @"kernelBase": @(info.kernelBase),
-            @"kernelSlide": @(info.kernelSlide),
+            @"kernelBase": @(KREKernelBackendKernelBase(backend)),
+            @"kernelSlide": @(KREKernelBackendKernelSlide(backend)),
             @"resultCount": @(gH5ResultCount),
             @"scanBudget": @(gH5ScanBudget),
             @"lastError": gH5LastError ?: @"",

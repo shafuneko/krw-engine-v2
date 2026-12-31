@@ -55,6 +55,27 @@ jobs:
           clang -std=c11 -Wall -Wextra -Iengine engine/proc_util.c _tools/proc_util_test.c -o "$RUNNER_TEMP/proc_util_test"
           "$RUNNER_TEMP/proc_util_test"
 
+      - name: MCP manifest checks (portable engine tools + dispatch wiring)
+        run: |
+          set -euo pipefail
+          python3 _tools/mcp_manifest_test.py
+
+      - name: Host unit test (portable engine backend mock pm_read/scan/MCP dispatch + jinsb adapter)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          clang -fobjc-arc -fblocks -std=gnu11 -Wall -Wextra -DKRE_JINSB_PORT \
+            -Iengine -I_tools/jinsb_mock -IFloating \
+            engine/pm_walk.c engine/proc_util.c engine/hud_stage.c \
+            engine/kre_kernel_backend.m engine/kre_backend_jinsb.m \
+            engine/kre_engine_runtime.m engine/kre_engine_util.m \
+            engine/engine_mem.m engine/engine_process.m engine/h5gg_engine.m \
+            engine/engine_mcp_dispatch.m \
+            Floating/FloatingHUD.m Floating/FloatingSystem.m \
+            _tools/host_stubs.m _tools/engine_host_test.m \
+            -framework Foundation -lproc -o "$RUNNER_TEMP/engine_host_test"
+          "$RUNNER_TEMP/engine_host_test"
+
       - name: Clean-app static checks (JS brain, Floating stubs, H5GG UI removal, project/CI wiring)
         run: |
           set -euo pipefail
@@ -161,7 +182,7 @@ jobs:
             echo "- Slices (verified): \`$SLICES_OUT\`"
             echo "- \`lipo -archs\`: \`$LIPO_ARCHS_OUT\`"
             echo "- SHA256: \`$(cut -d' ' -f1 KRWEngine.ipa.sha256)\`"
-            echo "- Host tests: pm_walk PASS, hud_stage PASS, proc_util PASS, clean_app PASS"
+            echo "- Host tests: pm_walk PASS, hud_stage PASS, proc_util PASS, engine_host PASS, mcp_manifest PASS, clean_app PASS"
             echo "- Floating System: stub boundary only (backend not installed)"
           } >> "$GITHUB_STEP_SUMMARY"
 
