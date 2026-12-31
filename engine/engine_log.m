@@ -81,7 +81,7 @@ NSString *KREDeviceSummary(void) {
     NSString *version =
         [NSBundle.mainBundle objectForInfoDictionaryKey:
             @"CFBundleShortVersionString"];
-    if (![version isKindOfClass:NSString.class]) version = @"2.0.0";
+    if (![version isKindOfClass:NSString.class]) version = @"3.0.0";
     return [NSString stringWithFormat:@"%@ (%@) / iOS %@ (%@) / KRW Engine %@",
         KRESysctlString("hw.machine"), KRESysctlString("hw.model"),
         KRESysctlString("kern.osproductversion"),

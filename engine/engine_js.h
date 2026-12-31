@@ -6,7 +6,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// The context exposes the H5GG-compatible `h5gg.*` API (searchNumber/next/
 /// searchNearby/getResults/clearResults/setFloatTolerance/getValue/setValue/
 /// editAll/getRangesList/getProcList/setTargetProc/...), `krw.*` helpers,
-/// `log()`/`console.log()`, and UI compatibility stubs.
+/// `hud.*` / `h5gg.hud.*` (staged no-op renderer placeholders wired to
+/// FloatingHUD/FloatingSystem), `log()`/`console.log()`, and UI compatibility
+/// stubs.
 ///
 /// `output` is the serialized result: strings are returned verbatim, other
 /// values are JSON-encoded (up to 2M characters; larger results are truncated

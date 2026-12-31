@@ -6,14 +6,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// H5GG engine version exposed to scripts via h5gg.require() / version banner.
 FOUNDATION_EXPORT double KREH5GGVersion(void);
 
-/// Executes one h5gg.* prompt command. `payload` is the JSON string
-/// {"cmd":"h5gg.searchNumber","args":[...]}; the return value is a JSON
-/// fragment (or "null"). Used by the loopback /h5gg route.
-FOUNDATION_EXPORT NSString *KREH5GGHandlePrompt(NSString * _Nullable payload);
-
-/// Thread-safe command dispatcher shared by the JSC bridge and loopback route.
-/// `cmd` is e.g. "h5gg.searchNumber", "krw.status". Returns a JSON-compatible
-/// Foundation object (or NSNull.null).
+/// Thread-safe command dispatcher used by the in-app JSC brain (eval_js /
+/// load_js). `cmd` is e.g. "h5gg.searchNumber", "krw.status", "hud.rect".
+/// Returns a JSON-compatible Foundation object (or NSNull.null).
 FOUNDATION_EXPORT id KREH5GGDispatchCommand(NSString *cmd, NSArray * _Nullable args);
 
 /// Last error recorded by a dispatched command (empty when none).

@@ -15,6 +15,8 @@ print('hwx refs', len(re.findall(r'\.hwx', s)))
 required = [
     'engine_bridge.m', 'engine_log.m', 'engine_mem.m', 'engine_process.m',
     'proc_util.c', 'engine_js.m', 'h5gg_engine.m', 'mcp_server.m', 'pm_walk.c', 'hud_stage.c',
+    'FloatingSystem.h', 'FloatingSystem.m', 'FloatingHUD.h', 'FloatingHUD.m',
+    'h5gg-js-doc-ja.js',
     'demo_target.m', 'EngineModel.swift', 'KRWEngineApp.swift', 'HomeView.swift',
     'SettingsView.swift', 'ProcessPickerView.swift', 'Theme.swift',
     'JavaScriptCore.framework', 'AVFoundation.framework',
@@ -23,11 +25,16 @@ required = [
 for f in required:
     if ('path = "%s"' % f) not in s and ('name = "%s"' % f) not in s:
         print('MISSING', f)
-for forbidden in ['ContentView.swift', 'EngineModel_old', 'web_shell.m', 'hud_engine.m']:
+for forbidden in ['ContentView.swift', 'EngineModel_old', 'web_shell.m', 'hud_engine.m',
+                  'Index.html', 'Index-ja.html', 'Index-en.html', 'jquery.min.js',
+                  'initial.js']:
     if forbidden in s:
         print('FORBIDDEN', forbidden)
 for key in ['PRODUCT_BUNDLE_IDENTIFIER = "com.shafuneko.krwengine"',
-            'MARKETING_VERSION = "2.0.0"',
+            'MARKETING_VERSION = "3.0.0"',
+            'ARCHS = "arm64e"',
+            'VALID_ARCHS = "arm64e"',
+            '$(SRCROOT)/Floating',
             'INFOPLIST_FILE = "app/info.plist"',
             'SWIFT_OBJC_BRIDGING_HEADER = "app/bridging_header.h"']:
     if key not in s:

@@ -110,11 +110,12 @@ final class EngineModel: ObservableObject {
     @Published var keepAliveActive = false
     @Published var keepAliveStatus = "ON (armed)"
 
-    // MARK: Overlay placeholder settings (applied in Phase 2)
+    // MARK: Floating System preferences (stored for the future backend)
 
     @Published var floatingIconEnabled = true
     @Published var overlayIconPosition = "right-center"
     @Published var overlayMenuSize = "370x420"
+    @Published var floatingStatus = ""
 
     // MARK: MCP server
 
@@ -166,6 +167,7 @@ final class EngineModel: ObservableObject {
         label: "com.shafuneko.krwengine.work", qos: .userInitiated)
     private var logObserver: NSObjectProtocol?
     private var attachObserver: NSObjectProtocol?
+    private var exploitObserver: NSObjectProtocol?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var audioPlayer: AVAudioPlayer?
     private var pendingRestart = false
@@ -216,6 +218,7 @@ final class EngineModel: ObservableObject {
         refreshLogs()
         refreshAttach()
         refreshScripts()
+        refreshFloatingStatus()
 
         logObserver = NotificationCenter.default.addObserver(
             forName: NSNotification.Name.KRELogDidChange, object: nil,
@@ -228,6 +231,12 @@ final class EngineModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             self?.refreshAttach()
+        }
+        exploitObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name.KREExploitDidChange, object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncExploitStateFromEngine()
         }
 
         if mcpDesiredEnabled {
@@ -248,6 +257,9 @@ final class EngineModel: ObservableObject {
         }
         if let attachObserver {
             NotificationCenter.default.removeObserver(attachObserver)
+        }
+        if let exploitObserver {
+            NotificationCenter.default.removeObserver(exploitObserver)
         }
         audioPlayer?.stop()
         audioPlayer = nil
@@ -295,6 +307,70 @@ final class EngineModel: ObservableObject {
         scripts = rows.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+    }
+
+    // MARK: Floating System (stub status)
+
+    func refreshFloatingStatus() {
+        floatingStatus = FloatingSystemStatusText()
+    }
+
+    /// Re-syncs UI state after an exploit run/stop triggered outside the
+    /// SwiftUI flow (MCP run_exploit / stop_exploit). UI-initiated operations
+    /// are still `.running`/`stopping` here and are handled by their own
+    /// completion handlers.
+    func syncExploitStateFromEngine() {
+        guard exploitState != .running, !stopping else { return }
+        if KREExploitReady() {
+            if exploitState != .ready {
+                exploitState = .ready
+                phase = .ready
+                phaseDetail = "Kernel R/W ready"
+                failureStage = ""
+                failureText = ""
+                kernelSlide = KREKernelSlideText()
+                kernelBase = KREKernelBaseText()
+                carrier = KRECarrierText()
+                resetWriteState()
+                if keepAliveEnabled {
+                    startAudioKeepAlive()
+                } else {
+                    keepAliveActive = false
+                    keepAliveStatus = "OFF"
+                }
+                KRELogWrite("[target] no automatic attach; select a process manually from the process list")
+            }
+        } else {
+            let failure = KREExploitFailureText()
+            if !failure.isEmpty {
+                exploitState = .failed
+                failureStage = "Exploit"
+                failureText = failure
+                phase = .idle
+                phaseDetail = ""
+                kernelSlide = "-"
+                kernelBase = "-"
+                carrier = "-"
+                resetWriteState()
+                stopAudioKeepAlive(log: false)
+                refreshAttach()
+            } else if exploitState == .ready || exploitState == .failed {
+                exploitState = .idle
+                failureStage = ""
+                failureText = ""
+                phase = .idle
+                phaseDetail = ""
+                kernelSlide = "-"
+                kernelBase = "-"
+                carrier = "-"
+                resetWriteState()
+                stopAudioKeepAlive(log: false)
+                refreshAttach()
+            }
+        }
+        exploitSummary = KREExploitSummary()
+        refreshFloatingStatus()
+        refreshLogs()
     }
 
     // MARK: Exploit lifecycle
@@ -742,7 +818,7 @@ final class EngineModel: ObservableObject {
         return data
     }
 
-    // MARK: Overlay preferences (Phase 2 placeholders)
+    // MARK: Floating System preferences (stored; applied once the backend lands)
 
     func setFloatingIconEnabled(_ enabled: Bool) {
         floatingIconEnabled = enabled
@@ -838,6 +914,10 @@ final class EngineModel: ObservableObject {
         refreshAttach()
         exploitSummary = KREExploitSummary()
         deviceSummary = KREDeviceSummary()
+        if exploitState != .running, !stopping {
+            syncExploitStateFromEngine()
+        }
+        refreshFloatingStatus()
         if ready {
             kernelSlide = KREKernelSlideText()
             kernelBase = KREKernelBaseText()

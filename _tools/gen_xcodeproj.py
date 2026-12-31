@@ -88,6 +88,19 @@ for name, ftype, builds in engine_files:
         add_build(("engine", name), ("engine", name), sources_phase,
                   f"{name} in Sources")
 
+# ---- Floating System boundary (stub backend, jinsb integration later) ----
+floating_files = [
+    ("FloatingSystem.h", "sourcecode.c.h", False),
+    ("FloatingSystem.m", "sourcecode.c.objc", True),
+    ("FloatingHUD.h", "sourcecode.c.h", False),
+    ("FloatingHUD.m", "sourcecode.c.objc", True),
+]
+for name, ftype, builds in floating_files:
+    add_file(("floating", name), name, name, ftype)
+    if builds:
+        add_build(("floating", name), ("floating", name), sources_phase,
+                  f"{name} in Sources")
+
 # ---- sources/krw ----
 krw_children = []
 for name in sorted(os.listdir(os.path.join(ROOT, "sources", "krw"))):
@@ -146,11 +159,12 @@ for name in sorted(os.listdir(os.path.join(ROOT, "resources"))):
     add_build(("res", name), ("res", name), resources_phase,
               f"{name} in Resources")
 
-# ---- bundled H5GG HTML/JS assets (MIT) ----
+# ---- bundled H5GG JS API documentation only (MIT) ----
+# The H5GG HTML UI assets (Index*.html, jquery.min.js, initial.js) and the
+# H5GG standalone/GlobalView app model were removed from the clean app. The
+# JS API itself lives natively in engine/h5gg_engine.m + engine/engine_js.m.
 h5gg_children = []
-for name in ["Index.html", "Index-en.html", "Index-ja.html", "jquery.min.js",
-             "initial.js", "h5gg-js-doc.js", "h5gg-js-doc-en.js",
-             "h5gg-js-doc-ja.js"]:
+for name in ["h5gg-js-doc.js", "h5gg-js-doc-en.js", "h5gg-js-doc-ja.js"]:
     add_file(("h5gg", name), name, name, "file")
     h5gg_children.append(("h5gg", name))
     add_build(("h5gg", name), ("h5gg", name), resources_phase,
@@ -182,6 +196,8 @@ def add_group(name, path, children):
 
 g_engine = add_group("engine", "engine",
                      [("file", file_refs[("engine", k)][0]) for k, _, _ in engine_files])
+g_floating = add_group("Floating", "Floating",
+                       [("file", file_refs[("floating", k)][0]) for k, _, _ in floating_files])
 app_children = [("file", file_refs[("app", k)][0]) for k, _ in app_files]
 g_app = add_group("app", "app", app_children)
 g_krw = add_group("krw", "sources/krw",
@@ -192,13 +208,14 @@ g_tp = add_group("third_party", "third_party",
                  [("file", file_refs[k][0]) for k in tp_children])
 g_res = add_group("resources", "resources",
                   [("file", file_refs[k][0]) for k in res_children])
-g_h5gg = add_group("h5gg-ui", "third_party/H5GG",
+g_h5gg = add_group("h5gg-js-docs", "third_party/H5GG",
                    [("file", file_refs[k][0]) for k in h5gg_children])
 g_frameworks = add_group("Frameworks", None,
                          [("file", file_refs[("fw", fw)][0]) for fw in frameworks])
 g_products = add_group("Products", None, [("file", product_id)])
 g_main = add_group(None, None,
-                   [("group", g_app), ("group", g_engine), ("group", g_krw), ("group", g_kaslr),
+                   [("group", g_app), ("group", g_engine), ("group", g_floating),
+                    ("group", g_krw), ("group", g_kaslr),
                     ("group", g_tp), ("group", g_res), ("group", g_h5gg),
                     ("group", g_frameworks), ("group", g_products)])
 
@@ -427,6 +444,8 @@ proj_release_settings = {
 }
 common_target_settings = {
     "ARCHS": "arm64e",
+    "VALID_ARCHS": "arm64e",
+    "ONLY_ACTIVE_ARCH": "NO",
     "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
     "CODE_SIGN_IDENTITY": "Apple Development",
     "CODE_SIGN_STYLE": "Automatic",
@@ -435,13 +454,14 @@ common_target_settings = {
     "HEADER_SEARCH_PATHS": [
         "$(SRCROOT)/app",
         "$(SRCROOT)/engine",
+        "$(SRCROOT)/Floating",
         "$(SRCROOT)/sources/krw",
         "$(SRCROOT)/sources/kaslr",
         "$(SRCROOT)/third_party/libgrabkernel2/include",
         "$(SRCROOT)/third_party/partial/include",
     ],
     "INFOPLIST_FILE": "app/info.plist",
-    "MARKETING_VERSION": "2.0.0",
+    "MARKETING_VERSION": "3.0.0",
     "OTHER_LDFLAGS": ["$(inherited)", "-lcompression", "-lz"],
     "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.krwengine",
     "PRODUCT_NAME": "KRWEngine",

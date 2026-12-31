@@ -1,5 +1,7 @@
 #import "h5gg_engine.h"
 
+#import "FloatingHUD.h"
+#import "FloatingSystem.h"
 #import "engine_bridge.h"
 #import "engine_log.h"
 #import "engine_mem.h"
@@ -1694,8 +1696,64 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
         if (message.length > 1024) {
             message = [message substringToIndex:1024];
         }
-        KRELogFormat(@"[h5gg-ui] %@", message ?: @"");
+        KRELogFormat(@"[h5gg] %@", message ?: @"");
         return @YES;
+    }
+    // H5GG HUD compatibility: staged in FloatingHUD (validated by
+    // engine/hud_stage.c) and logged; the renderer backend is a stub.
+    if ([cmd isEqualToString:@"hud.clear"]) {
+        FloatingHUDClear();
+        return @YES;
+    }
+    if ([cmd isEqualToString:@"hud.rect"] || [cmd isEqualToString:@"hud.box"]) {
+        double thickness = KREH5GGNumberArg(args, 5);
+        BOOL hasThickness = args.count > 5 && thickness > 0;
+        BOOL ok = FloatingHUDRect(KREH5GGNumberArg(args, 0),
+            KREH5GGNumberArg(args, 1), KREH5GGNumberArg(args, 2),
+            KREH5GGNumberArg(args, 3), KREH5GGStringArg(args, 4),
+            thickness, hasThickness);
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"hud.text"]) {
+        double size = KREH5GGNumberArg(args, 4);
+        BOOL hasSize = args.count > 4 && size > 0;
+        BOOL ok = FloatingHUDText(KREH5GGNumberArg(args, 0),
+            KREH5GGNumberArg(args, 1), KREH5GGStringArg(args, 2),
+            KREH5GGStringArg(args, 3), size, hasSize);
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"hud.line"]) {
+        double thickness = KREH5GGNumberArg(args, 5);
+        BOOL hasThickness = args.count > 5 && thickness > 0;
+        BOOL ok = FloatingHUDLine(KREH5GGNumberArg(args, 0),
+            KREH5GGNumberArg(args, 1), KREH5GGNumberArg(args, 2),
+            KREH5GGNumberArg(args, 3), KREH5GGStringArg(args, 4),
+            thickness, hasThickness);
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"hud.commit"]) {
+        return @(FloatingHUDCommit());
+    }
+    if ([cmd isEqualToString:@"hud.ready"]) {
+        return @(FloatingSystemIsReady());
+    }
+    if ([cmd isEqualToString:@"hud.enable"]) {
+        NSString *floatingError = nil;
+        BOOL ok = FloatingSystemStart(&floatingError);
+        if (!ok) {
+            KREH5GGSetLastErrorLocked(floatingError ?:
+                @"Floating System backend is not installed");
+        }
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"hud.startLoop"]) {
+        KRELogFormat(@"[hud] startLoop(%g ms) requested (render loop stub; Floating System backend not installed)",
+            KREH5GGNumberArg(args, 0));
+        return NSNull.null;
+    }
+    if ([cmd isEqualToString:@"hud.stopLoop"]) {
+        KRELogWrite(@"[hud] stopLoop requested (render loop stub)");
+        return @NO;
     }
     if ([cmd isEqualToString:@"krw.status"]) {
         KRWInfo info = krw_info();
@@ -1716,6 +1774,7 @@ static id KREH5GGDispatchCommandLocked(NSString *cmd, NSArray *args) {
             @"resultCount": @(gH5ResultCount),
             @"scanBudget": @(gH5ScanBudget),
             @"lastError": gH5LastError ?: @"",
+            @"floating": FloatingSystemStatus(),
         };
     }
     if ([cmd isEqualToString:@"krw.setScanBudget"]) {
@@ -1746,29 +1805,4 @@ id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
     } @finally {
         [lock unlock];
     }
-}
-
-NSString *KREH5GGHandlePrompt(NSString *payload) {
-    id result = NSNull.null;
-    NSData *data = [payload dataUsingEncoding:NSUTF8StringEncoding];
-    id object = data ? [NSJSONSerialization JSONObjectWithData:data
-                                                       options:0
-                                                         error:NULL] : nil;
-    if ([object isKindOfClass:NSDictionary.class]) {
-        NSString *cmd = object[@"cmd"];
-        NSArray *args = [object[@"args"] isKindOfClass:NSArray.class] ?
-            object[@"args"] : @[];
-        if ([cmd isKindOfClass:NSString.class]) {
-            result = KREH5GGDispatchCommand(cmd, args) ?: NSNull.null;
-        } else {
-            KRELogWrite(@"[h5gg] invalid prompt command payload");
-        }
-    }
-    NSError *jsonError = nil;
-    NSData *output = [NSJSONSerialization dataWithJSONObject:result
-                                                     options:NSJSONWritingFragmentsAllowed
-                                                       error:&jsonError];
-    if (!output) return @"null";
-    return [[NSString alloc] initWithData:output
-                                 encoding:NSUTF8StringEncoding] ?: @"null";
 }

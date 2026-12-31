@@ -9,7 +9,7 @@ struct SettingsView: View {
 
     private var versionText: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String) ?? "2.0.0"
+            as? String) ?? "3.0.0"
     }
 
     private var importTypes: [UTType] {
@@ -26,7 +26,7 @@ struct SettingsView: View {
                 targetSection
                 memorySection
                 backgroundSection
-                overlaySection
+                floatingSection
                 mcpSection
                 scriptsSection
                 loggingSection
@@ -158,7 +158,7 @@ struct SettingsView: View {
         return .secondary
     }
 
-    private var overlaySection: some View {
+    private var floatingSection: some View {
         Section {
             Toggle(isOn: Binding(
                 get: { model.floatingIconEnabled },
@@ -183,11 +183,11 @@ struct SettingsView: View {
                 Text("370 × 600").tag("370x600")
                 Text("340 × 460").tag("340x460")
             }
-            valueRow("Overlay status", "Not available — Phase 2")
+            valueRow("Backend status", model.floatingStatus, color: .secondary)
         } header: {
-            Text("Overlay (Phase 2)")
+            Text("Floating System")
         } footer: {
-            Text("Reserved for the Phase 2 SpringBoard overlay (H5GG GlobalView-style icon + HTML mod menu). These preferences are stored now and will be applied when the overlay ships. No overlay is installed in Phase 1.")
+            Text("Reserved for the upcoming jinsb-style Floating System (Inject / Pump / Hook / Bridge / RLTweak) that will host the floating icon, overlay window, and HUD. Preferences are stored now; the backend is not installed in this build (stub only), so no injection, overlay window, or HUD rendering runs yet.")
         }
     }
 
@@ -305,7 +305,7 @@ struct SettingsView: View {
         } header: {
             Text("Scripts")
         } footer: {
-            Text("Saved in Documents/scripts and visible to MCP save_script/read_script/list_scripts and the Phase 2 overlay menu. Cheat-specific settings belong in H5GG-compatible HTML/JS mods, not in the app.")
+            Text("Saved in Documents/scripts and visible to MCP save_script/read_script/list_scripts and eval_js/load_js. Scripts run in the in-app JavaScriptCore brain with the h5gg.*, krw.*, and hud.* APIs. Game-specific logic belongs in JS scripts, not in the app.")
         }
     }
 
@@ -353,11 +353,11 @@ struct SettingsView: View {
         Section {
             valueRow("App version", "v\(versionText)", color: .primary)
             valueRow("Engine", KREEngineVersion(), color: .primary)
-            valueRow("Phase", "Phase 1 — native app, engine core, LAN MCP", color: .primary)
+            valueRow("Build", "v3-clean", color: .primary)
         } header: {
             Text("About")
         } footer: {
-            Text("KRW Engine v2 clean rebuild. Terminus kernel R/W, H5GG-compatible JS API, and H5GG HTML assets (MIT). Target: iPhone 17 (iPhone18,3) / iOS 27.2.1 (24B156), non-jailbroken. Real-device validation is still required.")
+            Text("KRW Engine v3 clean app: native SwiftUI UI, Terminus kernel R/W, in-app JavaScriptCore brain with the H5GG-compatible JS API, LAN MCP server, and a stub boundary for the future Floating System. H5GG HTML UI / standalone app / GlobalView overlay are not included. Target: iPhone 17 (iPhone18,3) / iOS 27.2.1 (24B156), non-jailbroken, direct arm64e install. Real-device validation is still required.")
         }
     }
 

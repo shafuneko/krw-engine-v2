@@ -1,5 +1,7 @@
 #import "engine_bridge.h"
 
+#import "FloatingHUD.h"
+#import "FloatingSystem.h"
 #import "demo_target.h"
 #import "engine_js.h"
 #import "engine_log.h"
@@ -10,6 +12,7 @@
 #import "krw_private.h"
 
 #import <mach-o/loader.h>
+#import <stdatomic.h>
 #import <unistd.h>
 
 static NSString *gKREExploitSummary = @"KRW is not initialized.";
@@ -23,6 +26,31 @@ static uint64_t gKREAttachedKaddr = 0;
 
 NSNotificationName const KREAttachDidChangeNotification =
     @"KREAttachDidChangeNotification";
+NSNotificationName const KREExploitDidChangeNotification =
+    @"KREExploitDidChangeNotification";
+
+static _Atomic int gKREExploitOperation = 0;
+
+static BOOL KRETryBeginExploitOperation(void) {
+    int expected = 0;
+    return atomic_compare_exchange_strong(&gKREExploitOperation, &expected, 1);
+}
+
+static void KREEndExploitOperation(void) {
+    atomic_store(&gKREExploitOperation, 0);
+}
+
+BOOL KREExploitOperationBusy(void) {
+    return atomic_load(&gKREExploitOperation) != 0;
+}
+
+static void KREPostExploitDidChange(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:KREExploitDidChangeNotification
+                          object:nil];
+    });
+}
 
 static NSObject *KREBridgeLock(void) {
     static NSObject *lock;
@@ -34,7 +62,7 @@ static NSObject *KREBridgeLock(void) {
 }
 
 NSString *KREEngineVersion(void) {
-    return @"2.0.0";
+    return @"3.0.0";
 }
 
 void KRESetAttachedProcess(pid_t pid, NSString *name) {
@@ -199,7 +227,7 @@ static void KRELogCleanupResult(const char *context, int status,
         krw_last_error()]);
 }
 
-BOOL KRERunExploit(KRELogBlock log, KREProgressBlock progress) {
+static BOOL KRERunExploitBody(KRELogBlock log, KREProgressBlock progress) {
     if (!log) log = ^(NSString *line) {};
     NSString *device = KREDeviceSummary();
     KRELogWrite([NSString stringWithFormat:@"=== KRW Engine %@ ===", device]);
@@ -207,6 +235,7 @@ BOOL KRERunExploit(KRELogBlock log, KREProgressBlock progress) {
     KRESetExploitFailure(@"");
     KRESetWriteAccess(NO);
     KREH5GGClearResults();
+    FloatingHUDClear();
     KREResetJSContext();
 
     if (KREExploitReady()) {
@@ -325,12 +354,27 @@ BOOL KRERunExploit(KRELogBlock log, KREProgressBlock progress) {
     return YES;
 }
 
-BOOL KREStopExploit(KRELogBlock log) {
+BOOL KRERunExploit(KRELogBlock log, KREProgressBlock progress) {
+    if (!KRETryBeginExploitOperation()) {
+        if (log) log(@"Another exploit operation is already in progress.");
+        return NO;
+    }
+    BOOL ok = KRERunExploitBody(log, progress);
+    KREEndExploitOperation();
+    KREPostExploitDidChange();
+    return ok;
+}
+
+static BOOL KREStopExploitBody(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
     KRESetExploitFailure(@"");
     KRESetWriteAccess(NO);
     KREH5GGClearResults();
     KREResetJSContext();
+    if (FloatingSystemIsReady()) {
+        FloatingSystemStop();
+    }
+    FloatingHUDClear();
     KRESetAttachedProcess(0, nil);
     if (!krw_is_ready()) {
         // A failed initialization can still leave cleanup pending inside KRW.
@@ -362,6 +406,17 @@ BOOL KREStopExploit(KRELogBlock log) {
     KRESetExploitSummary(@"KRW stopped; kernel state restored.");
     log(@"KRW stopped; kernel state restored and write gate closed.");
     return YES;
+}
+
+BOOL KREStopExploit(KRELogBlock log) {
+    if (!KRETryBeginExploitOperation()) {
+        if (log) log(@"Another exploit operation is already in progress.");
+        return NO;
+    }
+    BOOL ok = KREStopExploitBody(log);
+    KREEndExploitOperation();
+    KREPostExploitDidChange();
+    return ok;
 }
 
 NSArray<NSDictionary<NSString *, id> *> *

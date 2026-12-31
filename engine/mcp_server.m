@@ -1,5 +1,7 @@
 #import "mcp_server.h"
 
+#import "FloatingHUD.h"
+#import "FloatingSystem.h"
 #import "engine_bridge.h"
 #import "engine_js.h"
 #import "engine_log.h"
@@ -45,9 +47,6 @@ typedef struct {
 - (void)acceptLoopWithFD:(int)listenFD generation:(NSUInteger)generation;
 - (BOOL)isCurrentFD:(int)listenFD generation:(NSUInteger)generation;
 - (void)handleClient:(int)client;
-- (void)handleOverlayRequest:(int)client method:(NSString *)method
-                        path:(NSString *)path query:(NSString *)query
-                    bodyData:(NSData *)bodyData;
 @end
 
 #pragma mark - Small helpers
@@ -65,24 +64,6 @@ static int KREMCPWriteAll(int fd, const void *buffer, size_t length) {
         done += (size_t)written;
     }
     return 0;
-}
-
-static BOOL KREMCPPeerIsLoopback(int client) {
-    struct sockaddr_storage storage;
-    socklen_t length = sizeof(storage);
-    if (getpeername(client, (struct sockaddr *)&storage, &length) != 0) return NO;
-    if (storage.ss_family == AF_INET) {
-        struct sockaddr_in *address = (struct sockaddr_in *)&storage;
-        return (ntohl(address->sin_addr.s_addr) >> 24) == 127;
-    }
-    if (storage.ss_family == AF_INET6) {
-        struct sockaddr_in6 *address = (struct sockaddr_in6 *)&storage;
-        if (IN6_IS_ADDR_LOOPBACK(&address->sin6_addr)) return YES;
-        const uint8_t *bytes = address->sin6_addr.s6_addr;
-        static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
-        if (memcmp(bytes, mapped, 12) == 0 && bytes[12] == 127) return YES;
-    }
-    return NO;
 }
 
 static BOOL KREMCPTokensEqual(NSString *expected, NSString *provided) {
@@ -228,61 +209,6 @@ static NSString *KREMCPTrim(NSString *text) {
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
-static NSString *KREMCPQueryValue(NSString *query, NSString *key) {
-    for (NSString *pair in [query componentsSeparatedByString:@"&"]) {
-        NSRange equals = [pair rangeOfString:@"="];
-        if (equals.location == NSNotFound) continue;
-        NSString *name = [pair substringToIndex:equals.location];
-        if (![name isEqualToString:key]) continue;
-        NSString *value = [pair substringFromIndex:equals.location + 1];
-        value = [value stringByReplacingOccurrencesOfString:@"+"
-                                                 withString:@" "];
-        return [value stringByRemovingPercentEncoding] ?: value;
-    }
-    return nil;
-}
-
-static NSString *KREMCPReadResourceFile(NSString *name) {
-    if (!name.length || [name containsString:@"/"] ||
-        [name containsString:@".."]) return nil;
-    NSString *www = [NSHomeDirectory()
-        stringByAppendingPathComponent:@"Documents/www"];
-    NSString *path = [www stringByAppendingPathComponent:name];
-    NSString *text = [NSString stringWithContentsOfFile:path
-                                              encoding:NSUTF8StringEncoding
-                                                 error:nil];
-    if (text.length) return text;
-    NSString *bundlePath = [[NSBundle mainBundle]
-        pathForResource:name.stringByDeletingPathExtension
-                 ofType:name.pathExtension];
-    if (!bundlePath.length) return nil;
-    return [NSString stringWithContentsOfFile:bundlePath
-                                    encoding:NSUTF8StringEncoding
-                                       error:nil];
-}
-
-static BOOL KREMCPOverlayScriptNameOK(NSString *name) {
-    return KREMCPSanitizeScriptName(name, nil, YES) != nil;
-}
-
-static NSData *KREMCPReadOverlayScript(NSString *name) {
-    if (!KREMCPOverlayScriptNameOK(name)) return nil;
-    NSString *documents = [NSHomeDirectory()
-        stringByAppendingPathComponent:@"Documents"];
-    NSArray<NSString *> *candidates = @[
-        [[documents stringByAppendingPathComponent:@"scripts"]
-            stringByAppendingPathComponent:name],
-        [[documents stringByAppendingPathComponent:@"www"]
-            stringByAppendingPathComponent:name],
-        [documents stringByAppendingPathComponent:name],
-    ];
-    for (NSString *path in candidates) {
-        NSData *data = [NSData dataWithContentsOfFile:path];
-        if (data.length) return data;
-    }
-    return nil;
-}
-
 static NSString *KREMCPFetchURLString(NSURL *url, NSString **error) {
     if (!url) {
         if (error) *error = @"invalid URL";
@@ -367,133 +293,6 @@ static NSString *KREMCPAsciiDump(NSData *data, NSUInteger maxBytes) {
     return ascii;
 }
 
-#pragma mark - Phase 2 foundation: loopback H5GG UI
-
-static NSString *const kKREOverlayShimScript =
-    @"(function() {\n"
-    @"  if (window.__krwOverlayShim) return;\n"
-    @"  window.__krwOverlayShim = true;\n"
-    @"  window.h5gg_internel_version = 7.9;\n"
-    @"  function s(v) { return v === undefined || v === null ? '' : String(v); }\n"
-    @"  function xhr(cmd, args) {\n"
-    @"    try {\n"
-    @"      var x = new XMLHttpRequest();\n"
-    @"      x.open('POST', '/h5gg', false);\n"
-    @"      x.setRequestHeader('Content-Type', 'application/json');\n"
-    @"      x.send(JSON.stringify({cmd: cmd, args: args || []}));\n"
-    @"      if (x.status < 200 || x.status >= 300) return null;\n"
-    @"      return JSON.parse(x.responseText);\n"
-    @"    } catch (e) { return null; }\n"
-    @"  }\n"
-    @"  function h5(cmd, args) { return xhr('h5gg.' + cmd, args); }\n"
-    @"  function log(msg) { try { xhr('h5gg.overlayLog', [String(msg)]); } catch (e) {} }\n"
-    @"  window.alert = function(msg) { log('alert: ' + msg); };\n"
-    @"  window.confirm = function(msg) { log('confirm: ' + msg); return false; };\n"
-    @"  window.prompt = function(msg, def) { log('prompt: ' + msg); return def || ''; };\n"
-    @"  var h5gg = {\n"
-    @"    require: function(minver) { return !!h5('require', [Number(minver)]); },\n"
-    @"    setFloatTolerance: function(v) { h5('setFloatTolerance', [s(v)]); },\n"
-    @"    searchNumber: function(value, type, from, to) { h5('searchNumber', [s(value), s(type), s(from), s(to)]); },\n"
-    @"    next: function(value, type) { return h5('next', [s(value), s(type)]); },\n"
-    @"    searchNearby: function(value, type, range) { h5('searchNearby', [s(value), s(type), s(range)]); },\n"
-    @"    getValue: function(address, type) { var r = h5('getValue', [s(address), s(type)]); return r === null || r === undefined ? '' : String(r); },\n"
-    @"    setValue: function(address, value, type) { return !!h5('setValue', [s(address), s(value), s(type)]); },\n"
-    @"    editAll: function(value, type) { return Number(h5('editAll', [s(value), s(type)])) || 0; },\n"
-    @"    getResults: function(maxCount, skipCount) { var r = h5('getResults', [Number(maxCount) || 0, Number(skipCount) || 0]); return r || []; },\n"
-    @"    getResultsCount: function() { return Number(h5('getResultsCount', [])) || 0; },\n"
-    @"    clearResults: function() { h5('clearResults', []); },\n"
-    @"    getRangesList: function(filter) { var r = h5('getRangesList', [s(filter)]); return r || []; },\n"
-    @"    getProcList: function(filter) { return h5('getProcList', [s(filter)]); },\n"
-    @"    setTargetProc: function(pid) { return !!h5('setTargetProc', [s(pid)]); },\n"
-    @"    getLocalScripts: function() {\n"
-    @"      var r = h5('getLocalScripts', []) || [];\n"
-    @"      var out = [];\n"
-    @"      for (var i = 0; i < r.length; i++) {\n"
-    @"        out.push({name: r[i].name, path: location.origin + '/ui/script?name=' + encodeURIComponent(r[i].name)});\n"
-    @"      }\n"
-    @"      return out;\n"
-    @"    },\n"
-    @"    pickScriptFile: function(cb) { if (typeof cb === 'function') cb(''); },\n"
-    @"    loadPlugin: function() { log('loadPlugin is unsupported'); return null; },\n"
-    @"    makeTweak: function() { return 'overlay mode: save scripts with MCP save_script or the Files app'; },\n"
-    @"    overlayLog: function(msg) { return h5('overlayLog', [s(msg)]); },\n"
-    @"    setWindowVisible: function(visible) { log('setWindowVisible(' + !!visible + ') ignored in Phase 1'); },\n"
-    @"    setWindowRect: function(x, y, w, h) { log('setWindowRect ignored'); },\n"
-    @"    setWindowDrag: function() {},\n"
-    @"    setWindowTouch: function() {},\n"
-    @"    getWindowVisible: function() { return false; },\n"
-    @"    setButtonImage: function() { return false; },\n"
-    @"    setButtonAction: function(fn) { window.__krwButtonAction = fn; },\n"
-    @"    setLayoutAction: function(cb) { if (typeof cb === 'function') { try { cb(window.innerWidth, window.innerHeight); } catch (e) {} } },\n"
-    @"    hud: {\n"
-    @"      enable: function() { log('h5gg.hud is Phase 2'); return false; },\n"
-    @"      ready: function() { return false; },\n"
-    @"      clear: function() {},\n"
-    @"      box: function() {},\n"
-    @"      text: function() {},\n"
-    @"      line: function() {},\n"
-    @"      commit: function() { return false; },\n"
-    @"      startLoop: function() { return null; },\n"
-    @"      stopLoop: function() { return false; },\n"
-    @"      getSize: function() { return {width: window.innerWidth, height: window.innerHeight}; }\n"
-    @"    }\n"
-    @"  };\n"
-    @"  window.h5gg = h5gg;\n"
-    @"  window.krw = {\n"
-    @"    status: function() { return xhr('krw.status', []) || {}; },\n"
-    @"    call: xhr,\n"
-    @"    log: log\n"
-    @"  };\n"
-    @"  window.setWindowVisible = function(visible) { h5gg.setWindowVisible(!!visible); };\n"
-    @"  window.setWindowDrag = function() {};\n"
-    @"  window.setWindowRect = function(x, y, w, h) { h5gg.setWindowRect(x, y, w, h); };\n"
-    @"  window.setWindowTouch = function() {};\n"
-    @"  window.setButtonImage = function() { return false; };\n"
-    @"  window.setButtonAction = function(fn) { window.__krwButtonAction = fn; };\n"
-    @"  window.setLayoutAction = function(cb) { h5gg.setLayoutAction(cb); };\n"
-    @"  window.setFloatButton = function() {};\n"
-    @"  window.setFloatWindow = function() {};\n"
-    @"  window.onerror = function(msg, src, line) { log('js error: ' + msg + ' @' + (src || '') + ':' + (line || 0)); };\n"
-    @"  log('overlay H5GG UI shim loaded (Phase 1 foundation, loopback only): ' + location.href);\n"
-    @"})();";
-
-static NSString *KREMCPOverlayIndexHTML(NSString *language) {
-    NSString *resourceName = @"Index-ja.html";
-    if ([language isKindOfClass:NSString.class]) {
-        if ([language caseInsensitiveCompare:@"en"] == NSOrderedSame) {
-            resourceName = @"Index-en.html";
-        } else if ([language caseInsensitiveCompare:@"zh"] == NSOrderedSame) {
-            resourceName = @"Index.html";
-        }
-    }
-    NSString *html = KREMCPReadResourceFile(resourceName);
-    if (!html.length && ![resourceName isEqualToString:@"Index-ja.html"]) {
-        html = KREMCPReadResourceFile(@"Index-ja.html");
-    }
-    if (!html.length) html = KREMCPReadResourceFile(@"Index-en.html");
-    if (!html.length) html = KREMCPReadResourceFile(@"Index.html");
-    NSString *jquery = KREMCPReadResourceFile(@"jquery.min.js");
-    if (!html.length) {
-        return @"<html><body style='background:#111;color:#eee;font-family:-apple-system'>"
-               @"<h2>KRW Engine</h2><p>H5GG index HTML is missing.</p></body></html>";
-    }
-    if (jquery.length) {
-        html = [html stringByReplacingOccurrencesOfString:@"var h5gg_jquery_stub;"
-                                               withString:jquery];
-    }
-    NSString *inject = [NSString stringWithFormat:
-        @"<script id=\"krw-overlay-shim\">\n%@\n</script>\n",
-        kKREOverlayShimScript];
-    NSRange headEnd = [html rangeOfString:@"</head>"];
-    if (headEnd.location != NSNotFound) {
-        html = [html stringByReplacingCharactersInRange:headEnd
-                                             withString:[inject stringByAppendingString:@"</head>"]];
-    } else {
-        html = [inject stringByAppendingString:html];
-    }
-    return html;
-}
-
 #pragma mark - MCP tool definitions
 
 static NSDictionary *KREMCPTool(NSString *name, NSString *description,
@@ -512,7 +311,13 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
         @"description": @"Process id (defaults to the attached process)"};
     return @[
         KREMCPTool(@"engine_status",
-            @"Exploit stage/status, kernel base/slide, carrier, attached process, write mode, scan state, and MCP info.",
+            @"Exploit stage/status, kernel base/slide, carrier, attached process, write mode, scan state, MCP info, and Floating System (overlay/HUD) stub status.",
+            @{}, @[]),
+        KREMCPTool(@"run_exploit",
+            @"Run the KRW exploit flow in the app (KASLR -> ANE -> carrier -> layout -> pm self-test) and return the result. Blocking; refused while another exploit operation is in progress. The write gate stays closed. The app UI resyncs when it finishes.",
+            @{}, @[]),
+        KREMCPTool(@"stop_exploit",
+            @"Stop KRW, restore kernel state, clear scan results/JS context/attached target, and close the write gate. Blocking; refused while another exploit operation is in progress.",
             @{}, @[]),
         KREMCPTool(@"list_processes",
             @"Lightweight running-process list via kernel R/W allproc walk (kernel_task excluded): pid, name, uid, gid, kaddr, nameSource. Optional search filters case-insensitively over name, pid, uid, gid, or kaddr.",
@@ -578,7 +383,7 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
         KREMCPTool(@"clear_results",
             @"Clear scan results and start a fresh search next time.", @{}, @[]),
         KREMCPTool(@"eval_js",
-            @"Evaluate JavaScript in the engine's JavaScriptCore context (h5gg.* and krw.* available) and return the result as text/JSON. Large results and full JavaScript errors are returned.",
+            @"Evaluate JavaScript in the engine's JavaScriptCore context (h5gg.*, krw.*, and hud.* available) and return the result as text/JSON. Large results and full JavaScript errors are returned.",
             @{@"code": @{@"type": @"string"}}, @[@"code"]),
         KREMCPTool(@"load_js",
             @"Fetch/evaluate JavaScript in the engine JS context (code or url). If name is given, it is also saved to Documents/scripts.",
@@ -587,7 +392,7 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
               @"name": @{@"type": @"string"}},
             @[]),
         KREMCPTool(@"load_html",
-            @"Store HTML (inline html or http/https/file url) in Documents/scripts for the H5GG/Phase 2 overlay and return its path and loopback URL when the server is running.",
+            @"Store HTML (inline html or http/https/file url) in Documents/scripts. Storage only: this build has no WebView or HTML renderer; use eval_js/load_js for engine JavaScript.",
             @{@"html": @{@"type": @"string"},
               @"url": @{@"type": @"string"},
               @"name": @{@"type": @"string",
@@ -610,6 +415,28 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @"Return recent KRW Engine log lines.",
             @{@"tail": @{@"type": @"integer",
                   @"description": @"Number of trailing lines (default 200, max 2000)"}},
+            @[]),
+        KREMCPTool(@"overlay_status",
+            @"Floating System status (overlay/HUD backend). Returns JSON: available/ready/backend/state/components/hud counters. In this build the backend is a stub (available=false, state=not-installed).",
+            @{}, @[]),
+        KREMCPTool(@"overlay_show",
+            @"Request overlay window creation through the Floating System (OverlayShow). Stub in this build: returns an error explaining the backend is not installed.",
+            @{@"id": @{@"type": @"string",
+                  @"description": @"Overlay identifier (default main)"},
+              @"config": @{@"type": @"string",
+                  @"description": @"Optional JSON configuration for the overlay"}},
+            @[]),
+        KREMCPTool(@"overlay_hide",
+            @"Request overlay window removal through the Floating System (OverlayHide). Stub in this build: returns an error explaining the backend is not installed.",
+            @{@"id": @{@"type": @"string",
+                  @"description": @"Overlay identifier (default main)"}},
+            @[]),
+        KREMCPTool(@"overlay_update",
+            @"Request an overlay window update through the Floating System (OverlayUpdate). Stub in this build: returns an error explaining the backend is not installed.",
+            @{@"id": @{@"type": @"string",
+                  @"description": @"Overlay identifier (default main)"},
+              @"payload": @{@"type": @"string",
+                  @"description": @"Optional JSON payload for the overlay"}},
             @[]),
     ];
 }
@@ -636,9 +463,12 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
         KREMCPServer *server = [KREMCPServer sharedServer];
         NSDictionary *status = @{
             @"version": KREEngineVersion(),
-            @"phase": @1,
+            @"build": @"v3-clean",
+            @"phase": @"v3-clean",
+            @"app": @"KRW Engine",
             @"exploitStage": KREExploitStageName(KREExploitStageNow()),
             @"exploitReady": @(KREExploitReady()),
+            @"exploitOperationBusy": @(KREExploitOperationBusy()),
             @"krwActive": @(krw_is_ready()),
             @"kernelBase": [NSString stringWithFormat:@"0x%llx", info.kernelBase],
             @"kernelSlide": [NSString stringWithFormat:@"0x%llx", info.kernelSlide],
@@ -658,9 +488,35 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             @"mcpEndpoint": server.endpointURL ?: @"",
             @"summary": KREExploitSummary() ?: @"",
             @"failure": KREExploitFailureText() ?: @"",
-            @"overlay": @"phase-2",
+            @"overlay": FloatingSystemStatus(),
         };
         return KREMCPText(KREMCPJSONStringPretty(status) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"run_exploit"] ||
+        [toolName isEqualToString:@"stop_exploit"]) {
+        BOOL isRun = [toolName isEqualToString:@"run_exploit"];
+        if (KREExploitOperationBusy()) {
+            *isErrorOut = YES;
+            return KREMCPText(@"another exploit operation is already in progress", YES);
+        }
+        KRELogFormat(@"[mcp] %@ requested", toolName);
+        KRELogBlock logger = ^(NSString *line) {
+            if (line.length) KRELogWrite(line);
+        };
+        BOOL ok = isRun ? KRERunExploit(logger, nil) : KREStopExploit(logger);
+        KRWInfo info = krw_info();
+        NSDictionary *payload = @{
+            @"ok": @(ok),
+            @"exploitReady": @(KREExploitReady()),
+            @"stage": KREExploitStageName(KREExploitStageNow()),
+            @"kernelBase": [NSString stringWithFormat:@"0x%llx", info.kernelBase],
+            @"kernelSlide": [NSString stringWithFormat:@"0x%llx", info.kernelSlide],
+            @"carrier": KRECarrierText() ?: @"-",
+            @"summary": KREExploitSummary() ?: @"",
+            @"failure": KREExploitFailureText() ?: @"",
+        };
+        *isErrorOut = !ok;
+        return KREMCPJSONResult(payload, !ok);
     }
     if ([toolName isEqualToString:@"list_processes"]) {
         if (!KREExploitReady()) {
@@ -1056,21 +912,11 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             *isErrorOut = YES;
             return KREMCPText(writeError.localizedDescription ?: @"HTML save failed", YES);
         }
-        KREMCPServer *server = [KREMCPServer sharedServer];
-        NSString *servedURL = nil;
-        if (server.isRunning) {
-            NSString *encoded = [scriptName
-                stringByAddingPercentEncodingWithAllowedCharacters:
-                    NSCharacterSet.URLQueryAllowedCharacterSet] ?: scriptName;
-            servedURL = [NSString stringWithFormat:@"%@/ui/script?name=%@",
-                [server loopbackBaseURL], encoded];
-        }
         NSUInteger byteCount = [html lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *reply = @{
             @"saved": savedPath,
             @"bytes": @(byteCount),
-            @"url": servedURL ?: NSNull.null,
-            @"note": @"Stored for the H5GG overlay WebView (Phase 2). Use eval_js/load_js to run engine JavaScript now.",
+            @"note": @"Stored in Documents/scripts (storage only; this build has no WebView/HTML renderer). Use eval_js/load_js for engine JavaScript.",
         };
         KRELogFormat(@"[mcp] load_html saved %@ (%lu bytes)",
             scriptName, (unsigned long)byteCount);
@@ -1155,6 +1001,31 @@ static NSDictionary *KREMCPHandleTool(NSString *toolName,
             NSMakeRange(start, lines.count - start)];
         return KREMCPText([slice componentsJoinedByString:@"\n"], NO);
     }
+    if ([toolName isEqualToString:@"overlay_status"]) {
+        return KREMCPText(KREMCPJSONStringPretty(FloatingSystemStatus()) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"overlay_show"] ||
+        [toolName isEqualToString:@"overlay_hide"] ||
+        [toolName isEqualToString:@"overlay_update"]) {
+        NSString *identifier = KREMCPStringArg(arguments, @"id");
+        if (!identifier.length) identifier = nil;
+        NSString *error = nil;
+        BOOL ok = NO;
+        if ([toolName isEqualToString:@"overlay_show"]) {
+            NSString *config = KREMCPStringArg(arguments, @"config");
+            ok = OverlayShow(identifier, config, &error);
+        } else if ([toolName isEqualToString:@"overlay_hide"]) {
+            ok = OverlayHide(identifier, &error);
+        } else {
+            NSString *payload = KREMCPStringArg(arguments, @"payload");
+            ok = OverlayUpdate(identifier, payload, &error);
+        }
+        if (!ok) {
+            *isErrorOut = YES;
+            return KREMCPText(error ?: [NSString stringWithFormat:@"%@ failed", toolName], YES);
+        }
+        return KREMCPText(KREMCPJSONStringPretty(FloatingSystemStatus()) ?: @"{}", NO);
+    }
     *isErrorOut = YES;
     return KREMCPText([NSString stringWithFormat:@"unknown tool: %@", toolName], YES);
 }
@@ -1202,7 +1073,7 @@ NSString *KREHandleMCPJSONRPC(NSString *body) {
             @"capabilities": @{@"tools": @{}},
             @"serverInfo": @{@"name": @"krw-engine",
                              @"version": KREEngineVersion()},
-            @"instructions": @"KRW Engine Phase 1 external kernel R/W engine. Run Exploit in the iOS app first. Read-only by default; writes require explicit opt-in in Settings. Use h5gg.* in eval_js/load_js.",
+            @"instructions": @"KRW Engine v3 clean app: external kernel R/W engine with JSC brain and LAN MCP server. Run Exploit in the app (or call run_exploit) first. Read-only by default; writes require explicit opt-in in Settings. Use h5gg.*, krw.*, and hud.* in eval_js/load_js. Floating System overlay tools are stubs until the jinsb backend is integrated.",
         };
     } else if ([method isEqualToString:@"ping"]) {
         result = @{};
@@ -1306,12 +1177,6 @@ static void *KREMCPAcceptThread(void *arg) {
     uint16_t port = self.port ? self.port : 8765;
     return [NSString stringWithFormat:@"http://%@:%u/mcp",
         [KREMCPServer localIPv4Address], (unsigned)port];
-}
-
-- (NSString *)loopbackBaseURL {
-    uint16_t port = self.port ? self.port : 8765;
-    return [NSString stringWithFormat:@"http://127.0.0.1:%u",
-        (unsigned)port];
 }
 
 - (BOOL)startOnPort:(uint16_t)port error:(NSString **)error {
@@ -1461,95 +1326,6 @@ static void *KREMCPAcceptThread(void *arg) {
     if (body.length) KREMCPWriteAll(client, body.bytes, body.length);
 }
 
-- (void)handleOverlayRequest:(int)client method:(NSString *)method
-                        path:(NSString *)path query:(NSString *)query
-                    bodyData:(NSData *)bodyData {
-    if (!KREMCPPeerIsLoopback(client)) {
-        NSData *body = [@"{\"error\":\"overlay endpoints are loopback only\"}" dataUsingEncoding:NSUTF8StringEncoding];
-        [self sendResponse:client status:403 reason:@"Forbidden"
-               contentType:@"application/json" body:body extraHeaders:nil];
-        return;
-    }
-    if ([path isEqualToString:@"/h5gg/toggleMenu"]) {
-        NSData *body = [@"{\"error\":\"overlay menu is not available in Phase 1\"}" dataUsingEncoding:NSUTF8StringEncoding];
-        [self sendResponse:client status:501 reason:@"Not Implemented"
-               contentType:@"application/json" body:body extraHeaders:nil];
-        return;
-    }
-    if ([path isEqualToString:@"/h5gg"]) {
-        if (![method isEqualToString:@"POST"]) {
-            NSData *body = [@"{\"error\":\"POST required\"}" dataUsingEncoding:NSUTF8StringEncoding];
-            [self sendResponse:client status:405 reason:@"Method Not Allowed"
-                   contentType:@"application/json" body:body extraHeaders:nil];
-            return;
-        }
-        NSString *requestBody = [[NSString alloc] initWithData:bodyData
-                                                      encoding:NSUTF8StringEncoding];
-        NSString *response = @"null";
-        @try {
-            if (requestBody.length) {
-                response = KREH5GGHandlePrompt(requestBody) ?: @"null";
-            }
-        } @catch (NSException *exception) {
-            KRELogFormat(@"[h5gg-http] /h5gg exception: %@", exception);
-            response = @"null";
-        }
-        NSData *body = [response dataUsingEncoding:NSUTF8StringEncoding];
-        [self sendResponse:client status:200 reason:@"OK"
-               contentType:@"application/json; charset=utf-8" body:body
-              extraHeaders:@"Cache-Control: no-store\r\n"];
-        return;
-    }
-    if (![method isEqualToString:@"GET"]) {
-        NSData *body = [@"{\"error\":\"method not allowed\"}" dataUsingEncoding:NSUTF8StringEncoding];
-        [self sendResponse:client status:405 reason:@"Method Not Allowed"
-               contentType:@"application/json" body:body extraHeaders:nil];
-        return;
-    }
-    if ([path isEqualToString:@"/ui/index.html"] ||
-        [path isEqualToString:@"/ui/"] || [path isEqualToString:@"/ui"]) {
-        NSString *language = KREMCPQueryValue(query, @"lang");
-        NSString *html = KREMCPOverlayIndexHTML(language);
-        NSData *body = [html dataUsingEncoding:NSUTF8StringEncoding];
-        [self sendResponse:client status:200 reason:@"OK"
-               contentType:@"text/html; charset=utf-8" body:body
-              extraHeaders:@"Cache-Control: no-store\r\n"];
-        return;
-    }
-    if ([path hasPrefix:@"/ui/assets/"]) {
-        NSString *name = [path substringFromIndex:[@"/ui/assets/" length]];
-        name = [name stringByRemovingPercentEncoding] ?: name;
-        NSString *text = KREMCPReadResourceFile(name);
-        if (text.length) {
-            NSData *body = [text dataUsingEncoding:NSUTF8StringEncoding];
-            NSString *contentType = [name hasSuffix:@".js"] ?
-                @"application/javascript; charset=utf-8" :
-                ([name hasSuffix:@".html"] ? @"text/html; charset=utf-8" :
-                 @"text/plain; charset=utf-8");
-            [self sendResponse:client status:200 reason:@"OK"
-                   contentType:contentType body:body
-                  extraHeaders:@"Cache-Control: no-store\r\n"];
-            return;
-        }
-    }
-    if ([path isEqualToString:@"/ui/script"]) {
-        NSString *name = KREMCPQueryValue(query, @"name");
-        NSData *body = name.length ? KREMCPReadOverlayScript(name) : nil;
-        if (body.length) {
-            NSString *contentType = [name hasSuffix:@".js"] ?
-                @"application/javascript; charset=utf-8" :
-                @"text/html; charset=utf-8";
-            [self sendResponse:client status:200 reason:@"OK"
-                   contentType:contentType body:body
-                  extraHeaders:@"Cache-Control: no-store\r\n"];
-            return;
-        }
-    }
-    NSData *body = [@"{\"error\":\"not found\"}" dataUsingEncoding:NSUTF8StringEncoding];
-    [self sendResponse:client status:404 reason:@"Not Found"
-           contentType:@"application/json" body:body extraHeaders:nil];
-}
-
 - (void)handleClient:(int)client {
     NSMutableData *requestData = [NSMutableData data];
     uint8_t buffer[4096];
@@ -1593,10 +1369,8 @@ static void *KREMCPAcceptThread(void *arg) {
     NSString *method = requestLine[0];
     NSString *fullPath = requestLine[1];
     NSString *path = fullPath;
-    NSString *queryString = @"";
     NSRange queryRange = [path rangeOfString:@"?"];
     if (queryRange.location != NSNotFound) {
-        queryString = [path substringFromIndex:queryRange.location + 1];
         path = [path substringToIndex:queryRange.location];
     }
     NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
@@ -1636,16 +1410,6 @@ static void *KREMCPAcceptThread(void *arg) {
     }
     if (bodyData.length > contentLength) {
         [bodyData setLength:contentLength];
-    }
-
-    // Loopback-only Phase 2 foundation endpoints: /ui/* and /h5gg.
-    BOOL overlayUIPath = [path hasPrefix:@"/ui/"] || [path isEqualToString:@"/ui"];
-    BOOL overlayAPIPath = [path isEqualToString:@"/h5gg"] ||
-        [path isEqualToString:@"/h5gg/toggleMenu"];
-    if (overlayUIPath || overlayAPIPath) {
-        [self handleOverlayRequest:client method:method path:path
-                             query:queryString bodyData:bodyData];
-        return;
     }
 
     if ([method isEqualToString:@"OPTIONS"]) {

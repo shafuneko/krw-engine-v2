@@ -8,7 +8,7 @@ struct HomeView: View {
 
     private var versionText: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String) ?? "2.0.0"
+            as? String) ?? "3.0.0"
     }
 
     var body: some View {
@@ -271,7 +271,8 @@ struct HomeView: View {
             }
             statusRow("Keep-alive", model.keepAliveStatus,
                       valueColor: keepAliveColor)
-            statusRow("Overlay", "Off — Phase 2")
+            statusRow("Floating System", model.floatingStatus,
+                      valueColor: .secondary)
             statusRow("MCP server",
                       model.mcpRunning ? model.mcpEndpoint :
                         (model.mcpBusy ? "Starting…" : "OFF — enable in Settings"),

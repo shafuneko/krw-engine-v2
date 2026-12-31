@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small MCP (JSON-RPC 2.0 over HTTP) smoke-test client for KRW Engine v2.
+"""Small MCP (JSON-RPC 2.0 over HTTP) smoke-test client for KRW Engine v3 clean.
 
 Usage:
     python _tools/mcp_client.py http://<iphone-ip>:8765/mcp <token> [--write]
@@ -97,9 +97,11 @@ def main():
                 "read_memory", "write_memory", "get_value", "set_value",
                 "scan_number", "get_results", "clear_results", "eval_js",
                 "load_html", "load_js", "save_script", "list_scripts",
-                "read_script", "delete_script", "get_logs"]
+                "read_script", "delete_script", "get_logs", "run_exploit",
+                "stop_exploit", "overlay_status", "overlay_show",
+                "overlay_hide", "overlay_update"]
     missing = [name for name in required if name not in tools]
-    check("tools/list contains all 19 Phase 1 tools", not missing, f"missing={missing}")
+    check("tools/list contains all v3 clean tools", not missing, f"missing={missing}")
 
     status, response = rpc(args.url, args.token, 4, "unknown/method")
     check("unknown method -32601",
@@ -109,6 +111,10 @@ def main():
     status, _, result = call_tool(args.url, args.token, 5, "engine_status")
     check("engine_status", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
+
+    status, _, result = call_tool(args.url, args.token, 105, "overlay_status")
+    check("overlay_status", status == 200 and result is not None and not result[1]
+          and "components" in result[0], f"status={status} result={result}")
 
     status, _, result = call_tool(args.url, args.token, 6, "list_processes")
     check("list_processes", status == 200 and result is not None and not result[1],

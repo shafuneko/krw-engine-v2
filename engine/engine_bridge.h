@@ -18,6 +18,11 @@ typedef NS_ENUM(NSInteger, KREExploitStage) {
 
 FOUNDATION_EXPORT NSNotificationName const KREAttachDidChangeNotification;
 
+/// Posted on the main queue after an exploit run or Stop/Cleanup operation
+/// finishes (whether it was started from the SwiftUI UI or from MCP
+/// run_exploit/stop_exploit). EngineModel uses it to re-sync its state.
+FOUNDATION_EXPORT NSNotificationName const KREExploitDidChangeNotification;
+
 /// Shared attached-process state (used by the native UI, H5GG JS context, and MCP).
 FOUNDATION_EXPORT void KRESetAttachedProcess(pid_t pid,
                                              NSString * _Nullable name);
@@ -45,6 +50,11 @@ FOUNDATION_EXPORT BOOL KRERunExploit(KRELogBlock log,
 /// Restores kernel state owned by KRW, closes the write gate, clears scanner
 /// results and the JS context, and releases the attached target.
 FOUNDATION_EXPORT BOOL KREStopExploit(KRELogBlock log);
+
+/// YES while a KRERunExploit/KREStopExploit operation is executing. Concurrent
+/// operations are refused so the kernel session is never opened or closed
+/// twice at once.
+FOUNDATION_EXPORT BOOL KREExploitOperationBusy(void);
 
 FOUNDATION_EXPORT BOOL KREExploitReady(void);
 FOUNDATION_EXPORT KREExploitStage KREExploitStageNow(void);

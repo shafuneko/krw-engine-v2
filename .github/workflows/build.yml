@@ -1,9 +1,10 @@
-name: Build KRW Engine v2 IPA
+name: Build KRW Engine v3 clean IPA (arm64e)
 
 on:
   push:
     branches:
       - main
+      - v3-clean
   pull_request:
   workflow_dispatch:
 
@@ -54,12 +55,12 @@ jobs:
           clang -std=c11 -Wall -Wextra -Iengine engine/proc_util.c _tools/proc_util_test.c -o "$RUNNER_TEMP/proc_util_test"
           "$RUNNER_TEMP/proc_util_test"
 
-      - name: Host test (H5GG Japanese HTML/JS assets)
+      - name: Clean-app static checks (JS brain, Floating stubs, H5GG UI removal, project/CI wiring)
         run: |
           set -euo pipefail
-          python3 _tools/h5gg_ja_test.py
+          python3 _tools/clean_app_test.py
 
-      - name: Build KRWEngine (Release, unsigned)
+      - name: Build KRWEngine (Release, arm64e, unsigned)
         run: |
           set -euo pipefail
           xcodebuild \
@@ -69,40 +70,67 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/KRWEngine" \
+            ARCHS=arm64e \
+            ONLY_ACTIVE_ARCH=NO \
+            VALID_ARCHS=arm64e \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             clean build
 
-      - name: Package unsigned IPA and SHA256
+      - name: Package unsigned IPA (arm64e + arm64e.x1) and SHA256
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/KRWEngine/Build/Products/Release-iphoneos/KRWEngine.app"
           test -f "$APP/KRWEngine"
-          echo "== app bundle =="
+          echo "== built app bundle =="
           find "$APP" -maxdepth 2 -type f | sort
-          echo "== architectures =="
+          echo "== built binary architecture (xcodebuild output) =="
           lipo -info "$APP/KRWEngine"
+          echo "lipo_archs_built=$(lipo -archs "$APP/KRWEngine")"
+          python3 _tools/verify_fat.py "$APP/KRWEngine" --require arm64e
           echo "== metadata =="
           bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
           display="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist")"
           echo "bundle_id=$bundle_id version=$version display=$display"
           test "$bundle_id" = "com.shafuneko.krwengine"
-          test "$version" = "2.0.0"
+          test "$version" = "3.0.0"
           test "$display" = "KRW Engine"
           echo "== hwx templates =="
-          hwx_count="$(ls "$APP"/*.hwx | wc -l | tr -d ' ')"
-          echo "hwx_count=$hwx_count"
-          test "$hwx_count" = "12"
-          test -f "$APP/Index.html"
-          test -f "$APP/Index-ja.html"
+          clean_hwx_count="$(ls "$APP"/*.hwx | wc -l | tr -d ' ')"
+          echo "hwx_count=$clean_hwx_count"
+          test "$clean_hwx_count" = "12"
           test -f "$APP/h5gg-js-doc-ja.js"
-          test -f "$APP/jquery.min.js"
+          test -f "$APP/h5gg-js-doc-en.js"
+          test -f "$APP/h5gg-js-doc.js"
+          test ! -f "$APP/Index.html"
+          test ! -f "$APP/Index-ja.html"
+          test ! -f "$APP/Index-en.html"
+          test ! -f "$APP/jquery.min.js"
+          test ! -f "$APP/initial.js"
 
+          # Two-slice executable: arm64e (CPU subtype 2) + arm64e.x1 (CPU subtype 12).
+          # Mirrors shafuneko/jinsb tools/make_fat.sh: systems whose binaries are
+          # arm64e.x1 (iPhone Duo / iPhone 18) must run the x1 slice so the kernel
+          # layer and bridge see system shared-region addresses; other arm64e
+          # devices run the plain arm64e slice.
           rm -rf "$RUNNER_TEMP/ipa"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          PKG_APP="$RUNNER_TEMP/ipa/Payload/KRWEngine.app"
+          BIN="$PKG_APP/KRWEngine"
+          cp "$BIN" "$RUNNER_TEMP/KRWEngine.arm64e"
+          cp "$BIN" "$RUNNER_TEMP/KRWEngine.x1"
+          python3 _tools/make_x1_slice.py "$RUNNER_TEMP/KRWEngine.x1"
+          lipo -create "$RUNNER_TEMP/KRWEngine.arm64e" "$RUNNER_TEMP/KRWEngine.x1" -output "$BIN"
+          chmod +x "$BIN"
+          echo "== packaged architecture =="
+          lipo -info "$BIN"
+          ARCHS_OUT="$(lipo -archs "$BIN")"
+          echo "lipo_archs=$ARCHS_OUT"
+          python3 _tools/verify_fat.py "$BIN" --require arm64e,arm64e.x1
+          echo "lipo_archs=$ARCHS_OUT" > "$RUNNER_TEMP/archs.txt"
           (
             cd "$RUNNER_TEMP/ipa"
             ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/KRWEngine.ipa"
@@ -110,13 +138,24 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           shasum -a 256 KRWEngine.ipa | tee KRWEngine.ipa.sha256
           unzip -l KRWEngine.ipa | head -40
+
+          # Verify the executable inside the final IPA again.
+          rm -rf "$RUNNER_TEMP/verify-ipa"
+          mkdir -p "$RUNNER_TEMP/verify-ipa"
+          unzip -q KRWEngine.ipa -d "$RUNNER_TEMP/verify-ipa"
+          echo "== IPA executable architecture =="
+          lipo -archs "$RUNNER_TEMP/verify-ipa/Payload/KRWEngine.app/KRWEngine"
+          python3 _tools/verify_fat.py "$RUNNER_TEMP/verify-ipa/Payload/KRWEngine.app/KRWEngine" --require arm64e,arm64e.x1
+
           {
-            echo "### KRWEngine.ipa"
+            echo "### KRWEngine.ipa (v3 clean app)"
             echo ""
-            echo "- Version: \`$version\` (\`$bundle_id\`)"
+            echo "- Version: \`$version\` (\`$bundle_id\`), display: \`$display\`"
             echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Architectures (\`lipo -archs\`): \`$ARCHS_OUT\`"
             echo "- SHA256: \`$(cut -d' ' -f1 KRWEngine.ipa.sha256)\`"
-            echo "- Host tests: pm_walk PASS, hud_stage PASS, proc_util PASS, h5gg_ja PASS"
+            echo "- Host tests: pm_walk PASS, hud_stage PASS, proc_util PASS, clean_app PASS"
+            echo "- Floating System: stub boundary only (backend not installed)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload IPA artifact
@@ -129,16 +168,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish or update main-latest Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Publish or update latest Release (main-latest / v3-clean-latest)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v3-clean')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="main-latest"
-          title="KRW Engine v2 — latest main build"
+          if [ "$GITHUB_REF" = "refs/heads/v3-clean" ]; then
+            tag="v3-clean-latest"
+            title="KRW Engine v3 clean app — latest build"
+          else
+            tag="main-latest"
+            title="KRW Engine v3 — latest main build"
+          fi
           sha256="$(cut -d' ' -f1 KRWEngine.ipa.sha256)"
-          notes="Unsigned KRWEngine.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). Version 2.0.0. SHA256: \`$sha256\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          archs="$(sed 's/^lipo_archs=//' "$RUNNER_TEMP/archs.txt")"
+          notes="Unsigned KRWEngine.ipa built from \`$GITHUB_REF_NAME\` commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). Version 3.0.0 (v3 clean app: self UI, no H5GG HTML UI/standalone app). Architectures (\`lipo -archs\`): \`$archs\`. Install directly with a signing tool that preserves arm64e / arm64e.x1 (LiveContainer is not supported). SHA256: \`$sha256\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh api --method PATCH \

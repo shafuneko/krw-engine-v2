@@ -15,8 +15,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)startOnPort:(uint16_t)port error:(NSString * _Nullable * _Nullable)error;
 - (void)stop;
-/// http://127.0.0.1:<port> used by the (Phase 2) loopback overlay WebView.
-- (NSString *)loopbackBaseURL;
 + (NSString *)localIPv4Address;
 
 @end
