@@ -362,7 +362,9 @@ opt-in. The next steps are enumerated in `Floating/README.md`.
   devices run the plain arm64e slice.
 - **Verification in CI**: `lipo -info`, `lipo -archs`, `_tools/verify_fat.py`
   (parses the fat header and each slice's Mach-O header, requires `arm64e` +
-  `arm64e.x1`), re-verified after unzipping the final IPA. Results are printed
+  `arm64e.x1`), re-verified after unzipping the final IPA. Note that Xcode 26.6's
+  `lipo -archs` prints the second slice as `unknown(16777228,12)`; the verified
+  slice list is `arm64e arm64e.x1`. Results are printed
   in the log and in the workflow job summary. The IPA is unsigned and contains
   `KRWEngine.ipa` + `KRWEngine.ipa.sha256` in the `KRWEngine-ipa` artifact and
   in Release `v3-clean-latest`.

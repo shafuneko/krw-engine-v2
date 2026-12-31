@@ -127,10 +127,16 @@ jobs:
           chmod +x "$BIN"
           echo "== packaged architecture =="
           lipo -info "$BIN"
-          ARCHS_OUT="$(lipo -archs "$BIN")"
-          echo "lipo_archs=$ARCHS_OUT"
-          python3 _tools/verify_fat.py "$BIN" --require arm64e,arm64e.x1
-          echo "lipo_archs=$ARCHS_OUT" > "$RUNNER_TEMP/archs.txt"
+          LIPO_ARCHS_OUT="$(lipo -archs "$BIN")"
+          echo "lipo_archs=$LIPO_ARCHS_OUT"
+          VERIFY_OUT="$(python3 _tools/verify_fat.py "$BIN" --require arm64e,arm64e.x1)"
+          echo "$VERIFY_OUT"
+          SLICES_OUT="$(printf '%s\n' "$VERIFY_OUT" | sed -n 's/^archs: //p')"
+          echo "slices=$SLICES_OUT"
+          {
+            echo "lipo_archs=$LIPO_ARCHS_OUT"
+            echo "slices=$SLICES_OUT"
+          } > "$RUNNER_TEMP/archs.txt"
           (
             cd "$RUNNER_TEMP/ipa"
             ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/KRWEngine.ipa"
@@ -152,7 +158,8 @@ jobs:
             echo ""
             echo "- Version: \`$version\` (\`$bundle_id\`), display: \`$display\`"
             echo "- Commit: \`$GITHUB_SHA\`"
-            echo "- Architectures (\`lipo -archs\`): \`$ARCHS_OUT\`"
+            echo "- Slices (verified): \`$SLICES_OUT\`"
+            echo "- \`lipo -archs\`: \`$LIPO_ARCHS_OUT\`"
             echo "- SHA256: \`$(cut -d' ' -f1 KRWEngine.ipa.sha256)\`"
             echo "- Host tests: pm_walk PASS, hud_stage PASS, proc_util PASS, clean_app PASS"
             echo "- Floating System: stub boundary only (backend not installed)"
@@ -182,8 +189,9 @@ jobs:
             title="KRW Engine v3 — latest main build"
           fi
           sha256="$(cut -d' ' -f1 KRWEngine.ipa.sha256)"
-          archs="$(sed 's/^lipo_archs=//' "$RUNNER_TEMP/archs.txt")"
-          notes="Unsigned KRWEngine.ipa built from \`$GITHUB_REF_NAME\` commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). Version 3.0.0 (v3 clean app: self UI, no H5GG HTML UI/standalone app). Architectures (\`lipo -archs\`): \`$archs\`. Install directly with a signing tool that preserves arm64e / arm64e.x1 (LiveContainer is not supported). SHA256: \`$sha256\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          lipo_archs="$(sed -n 's/^lipo_archs=//p' "$RUNNER_TEMP/archs.txt")"
+          slices="$(sed -n 's/^slices=//p' "$RUNNER_TEMP/archs.txt")"
+          notes="Unsigned KRWEngine.ipa built from \`$GITHUB_REF_NAME\` commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). Version 3.0.0 (v3 clean app: self UI, no H5GG HTML UI/standalone app). Slices (verified by verify_fat.py): \`$slices\` (\`lipo -archs\`: \`$lipo_archs\`). Install directly with a signing tool that preserves arm64e / arm64e.x1 (LiveContainer is not supported). SHA256: \`$sha256\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh api --method PATCH \
