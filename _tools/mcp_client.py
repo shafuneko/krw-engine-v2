@@ -96,7 +96,7 @@ def main():
     required = ["engine_status", "list_processes", "attach", "list_regions",
                 "read_memory", "write_memory", "get_value", "set_value",
                 "scan_number", "get_results", "clear_results", "eval_js",
-                "load_html", "load_js", "save_script", "list_scripts",
+                "write_gate", "load_html", "load_js", "save_script", "list_scripts",
                 "read_script", "delete_script", "get_logs", "run_exploit",
                 "stop_exploit", "overlay_status", "overlay_show",
                 "overlay_hide", "overlay_update"]
@@ -153,6 +153,12 @@ def main():
     status, _, result = call_tool(args.url, args.token, 10, "clear_results")
     check("clear_results", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
+
+    status, _, result = call_tool(args.url, args.token, 107, "write_gate",
+                                  {"enabled": False})
+    check("write_gate close (read-only)",
+          status == 200 and result is not None and not result[1]
+          and "readOnly" in result[0], f"status={status} result={result}")
 
     status, _, result = call_tool(args.url, args.token, 11, "save_script", {
         "name": "krw-smoke.js", "code": "log('smoke', pid);\n'ok'\n",

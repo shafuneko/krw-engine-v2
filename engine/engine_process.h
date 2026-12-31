@@ -28,4 +28,11 @@ KRESnapshotProcessesMatching(NSString * _Nullable search,
 /// One-line description of where the last successful snapshot came from.
 FOUNDATION_EXPORT NSString *KREProcessSnapshotSource(void);
 
+/// Ready-checked wrappers shared by the app bridge and `KREEngineMCPDispatch`.
+FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
+KREListProcesses(NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
+KREListProcessesMatching(NSString * _Nullable search,
+                         NSString * _Nullable * _Nullable error);
+
 NS_ASSUME_NONNULL_END

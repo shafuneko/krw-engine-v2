@@ -14,6 +14,8 @@ print('sources', len(re.findall(r'in Sources \*/ = \{isa = PBXBuildFile', s)),
 print('hwx refs', len(re.findall(r'\.hwx', s)))
 required = [
     'engine_bridge.m', 'engine_log.m', 'engine_mem.m', 'engine_process.m',
+    'kre_kernel_backend.m', 'kre_backend_terminus.m', 'kre_backend_jinsb.m',
+    'kre_engine_runtime.m', 'kre_engine_util.m', 'engine_mcp_dispatch.m',
     'proc_util.c', 'engine_js.m', 'h5gg_engine.m', 'mcp_server.m', 'pm_walk.c', 'hud_stage.c',
     'FloatingSystem.h', 'FloatingSystem.m', 'FloatingHUD.h', 'FloatingHUD.m',
     'h5gg-js-doc-ja.js',

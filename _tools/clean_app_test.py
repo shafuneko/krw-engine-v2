@@ -7,6 +7,7 @@ Floating System boundary stubs exist, that the SwiftUI UI has no leftover
 placeholder text, and that the project/CI build an arm64e (+ arm64e.x1) IPA.
 """
 from pathlib import Path
+import json
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,14 +67,34 @@ for forbidden in ["/ui", "/h5gg", "Index-ja.html", "Index-en.html", "Index.html"
 required_tools = [
     "engine_status", "list_processes", "attach", "list_regions",
     "read_memory", "write_memory", "get_value", "set_value", "scan_number",
-    "get_results", "clear_results", "eval_js", "load_js", "load_html",
+    "get_results", "clear_results", "write_gate", "eval_js", "load_js", "load_html",
     "save_script", "list_scripts", "read_script", "delete_script", "get_logs",
     "run_exploit", "stop_exploit", "overlay_status", "overlay_show",
     "overlay_hide", "overlay_update",
 ]
-for name in required_tools:
-    check(f"mcp_server.m registers tool {name}",
+core_tools = [
+    "engine_status", "list_processes", "attach", "list_regions",
+    "read_memory", "write_memory", "get_value", "set_value", "scan_number",
+    "get_results", "clear_results", "write_gate",
+]
+app_tools = [name for name in required_tools if name not in core_tools]
+dispatch = read("engine/engine_mcp_dispatch.m")
+manifest_path = ROOT / "engine" / "engine_mcp_manifest.json"
+manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+manifest_tools = [tool.get("name") for tool in manifest.get("tools", [])]
+check("engine_mcp_manifest.json lists core tools",
+      manifest_tools == core_tools, f"tools={manifest_tools}")
+for name in core_tools:
+    check(f"engine_mcp_dispatch.m handles core tool {name}",
+          f'isEqualToString:@"{name}"' in dispatch and
+          f'KREMDTool(@"{name}"' in dispatch)
+for name in app_tools:
+    check(f"mcp_server.m registers app tool {name}",
           f'KREMCPTool(@"{name}"' in server)
+check("mcp_server.m delegates core tools to KREEngineMCPDispatch",
+      "KREEngineMCPDispatch(" in server and "KREEngineMCPIsCoreTool(" in server)
+check("mcp_server.m merges KREEngineMCPToolDefinitions",
+      "KREEngineMCPToolDefinitions()" in server)
 check("mcp_server.m uses FloatingSystemStatus()",
       "FloatingSystemStatus()" in server)
 check("mcp_server.m has no loopbackBaseURL in header",
@@ -176,6 +197,8 @@ for forbidden in ["Index.html", "Index-ja.html", "jquery.min.js", "initial.js"]:
 workflow = read(".github/workflows/build.yml")
 for token in ["v3-clean-latest", "lipo -archs", "_tools/verify_fat.py",
               "_tools/make_x1_slice.py", "python3 _tools/clean_app_test.py",
+              "python3 _tools/mcp_manifest_test.py",
+              "_tools/engine_host_test.m",
               "ARCHS=arm64e", "ONLY_ACTIVE_ARCH=NO", "VALID_ARCHS=arm64e",
               "arm64e.x1", "KRWEngine.ipa.sha256"]:
     check(f"workflow has {token}", token in workflow)
