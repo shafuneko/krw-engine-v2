@@ -742,6 +742,9 @@ static void test_mcp_dispatch(void) {
     KRESetWriteAccess(NO);
     KREH5GGClearResults();
     KRESetAttachedProcessInfo(501, @"Game", 501, 501, gFixture.targetProc);
+    host_write32(kHostPhysBase + 0x8000 + 0x100, 0x12345678U);
+    host_write32(kHostPhysBase + 0x8000 + 0x200, 0x12345678U);
+    host_write32(kHostPhysBase + 0x8000 + 0x300, 0x11223344U);
 
     NSDictionary *env = dispatchCall(@"engine_status", @{});
     check("dispatch engine_status ok", env != nil && [env[@"ok"] boolValue] &&

@@ -21,7 +21,7 @@ static const uint64_t kKREPageMask = 0x3fffULL;
 static const uint64_t kKRETableMask = 0x0000ffffffffc000ULL;
 static const uint64_t kKREUserVAMax = 0x7fffffffffULL;
 static const uint64_t kKREMaxTransfer = 1ULL << 20;
-static const unsigned kKREMaxApertureRanges = 64;
+enum { kKREMaxApertureRanges = 64 };
 
 static _Atomic BOOL gKREWriteAccessAllowed = NO;
 

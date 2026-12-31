@@ -3,6 +3,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-completeness"
+
 /// Engine-native kernel layout offsets (bytes from the object named by each
 /// field). Backend A fills this from the v3-clean Terminus/demo_target layout;
 /// backend B fills it from jinsb's `krw_process_layout()` plus the 24B156
@@ -83,6 +86,8 @@ typedef struct KREKernelBackend {
     const KREKernelBackendOps *ops;
     void *context;
 } KREKernelBackend;
+
+#pragma clang diagnostic pop
 
 /// Process-wide backend slot. Backend A / B constructors install themselves;
 /// host tests install a mock. Passing NULL clears the slot.
