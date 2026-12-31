@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           python3 _tools/mcp_manifest_test.py
 
-      - name: Host unit test (portable engine: mock backend pm_read/scan/MCP dispatch + jinsb adapter)
+      - name: Host unit test (portable engine backend mock pm_read/scan/MCP dispatch + jinsb adapter)
         timeout-minutes: 10
         run: |
           set -euo pipefail
